@@ -1933,6 +1933,11 @@ encode_map(O_SAVL,
    op_ref_maps=[('ctrl', ['w0'], [])]
 )
 
+encode_map(O_LAPC,
+   encodings=[(I_LAPC, [])],
+   op_ref_maps=[('ctrl', [], [])]
+)
+
 # Group mappings.
 group_map(O_FADD,
    hdr=(I_IGRP_HDR_MAIN, [
@@ -4000,6 +4005,18 @@ group_map(O_MUTEX,
       ('ctrlop', 'mutex')
    ]),
    enc_ops=[('ctrl', O_MUTEX)]
+)
+
+group_map(O_LAPC,
+   hdr=(I_IGRP_HDR_CONTROL, [
+      ('olchk', False),
+      ('w1p', False),
+      ('w0p', False),
+      ('cc', OM_EXEC_CND),
+      ('miscctl', False),
+      ('ctrlop', 'lapc')
+   ]),
+   enc_ops=[('ctrl', O_LAPC)]
 )
 
 group_map(O_SAVL,

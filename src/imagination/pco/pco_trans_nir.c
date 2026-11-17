@@ -37,9 +37,15 @@ typedef struct _trans_ctx {
 
    BITSET_WORD *float_types; /** NIR SSA float vars. */
    BITSET_WORD *int_types; /** NIR SSA int vars. */
+
+   struct hash_table *funcs; /** XCLIPSE: nir_function -> pco_func. */
+   nir_function **call_ids; /** XCLIPSE: call_pco id -> callee. */
+   unsigned num_call_ids;
 } trans_ctx;
 
 /* Forward declarations. */
+struct _trans_ctx;
+static pco_func *func_for(struct _trans_ctx *tctx, nir_function *nfunc);
 static pco_block *trans_cf_nodes(trans_ctx *tctx,
                                  pco_cf_node *parent_cf_node,
                                  struct list_head *cf_node_list,
@@ -2880,6 +2886,25 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
 
    pco_instr *instr;
    switch (intr->intrinsic) {
+   /* XCLIPSE: subroutines (pco_nir_calls.c). */
+   case nir_intrinsic_load_param:
+      instr = pco_fparam(&tctx->b, dest, pco_ref_null());
+      tctx->func->param_chans = pco_ref_get_chans(dest);
+      break;
+
+   case nir_intrinsic_bindgen_return:
+      instr = pco_fret(&tctx->b, src[0]);
+      tctx->func->ret_chans = pco_ref_get_chans(src[0]);
+      break;
+
+   case nir_intrinsic_call_pco: {
+      unsigned id = nir_intrinsic_base(intr);
+      assert(id < tctx->num_call_ids && tctx->call_ids[id]);
+      pco_func *callee = func_for(tctx, tctx->call_ids[id]);
+      instr = pco_call(&tctx->b, &callee->cf_node, dest, src[0], pco_ref_null());
+      break;
+   }
+
    case nir_intrinsic_load_input:
       if (tctx->stage == MESA_SHADER_VERTEX)
          instr = trans_load_input_vs(tctx, intr, dest);
@@ -4829,23 +4854,33 @@ static void trans_loop(trans_ctx *tctx,
  * \param[in] impl The nir function impl.
  * \return The PCO function.
  */
-static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
+static pco_func *func_for(trans_ctx *tctx, nir_function *nfunc)
 {
-   nir_function *nfunc = impl->function;
-   enum pco_func_type func_type = PCO_FUNC_TYPE_CALLABLE;
+   struct hash_entry *e = _mesa_hash_table_search(tctx->funcs, nfunc);
+   if (e)
+      return e->data;
 
+   enum pco_func_type func_type = PCO_FUNC_TYPE_CALLABLE;
    if (nfunc->is_preamble)
       func_type = PCO_FUNC_TYPE_PREAMBLE;
    else if (nfunc->is_entrypoint)
       func_type = PCO_FUNC_TYPE_ENTRYPOINT;
 
-   pco_func *func = pco_func_create(tctx->shader, func_type, nfunc->num_params);
+   /* XCLIPSE: a callee's one packed parameter is its calling convention, not a pco param. */
+   pco_func *func = pco_func_create(tctx->shader, func_type, 0);
+   func->name = ralloc_strdup(func, nfunc->name);
+   _mesa_hash_table_insert(tctx->funcs, nfunc, func);
+   return func;
+}
+
+static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
+{
+   nir_function *nfunc = impl->function;
+   pco_func *func = func_for(tctx, nfunc);
    tctx->func = func;
 
-   func->name = ralloc_strdup(func, nfunc->name);
    func->next_ssa = impl->ssa_alloc;
 
-   /* TODO: Function parameter support. */
    assert(func->num_params == 0 && func->params == NULL);
 
    /* Gather types. */
@@ -4855,6 +4890,15 @@ static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
 
    tctx->flag = PCO_CF_NODE_FLAG_BODY;
    trans_cf_nodes(tctx, &func->cf_node, &func->body, &impl->body);
+
+   /* XCLIPSE: the arguments are in r0.. on entry, so reading them comes before everything else. */
+   pco_block *first = pco_func_first_block(func);
+   pco_foreach_instr_in_block_safe (instr, first) {
+      if (instr->op == PCO_OP_FPARAM && pco_first_instr(first) != instr) {
+                  list_del(&instr->link);
+         list_add(&instr->link, &first->instrs);
+      }
+   }
 
    ralloc_free(tctx->float_types);
    ralloc_free(tctx->int_types);
@@ -4945,9 +4989,28 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
    /* XCLIPSE: uniform ifs keep a real branch (pco_cf.c can_pred_exec). */
    nir_divergence_analysis(nir);
 
+   tctx.funcs = _mesa_pointer_hash_table_create(NULL);
+   unsigned max_id = 0;
+   nir_foreach_function (nf, nir)
+      if (nf->num_params == 1 && nf->params[0].driver_attributes)
+         max_id = MAX2(max_id, nf->params[0].driver_attributes);
+   tctx.num_call_ids = max_id + 1;
+   tctx.call_ids = rzalloc_array(NULL, nir_function *, tctx.num_call_ids);
+   nir_foreach_function (nf, nir)
+      if (nf->num_params == 1 && nf->params[0].driver_attributes)
+         tctx.call_ids[nf->params[0].driver_attributes] = nf;
+
+   /* Entrypoint first, then the callees in NIR order (a call only needs the callee's pco_func to exist). */
    nir_foreach_function_with_impl (func, impl, nir) {
-      trans_func(&tctx, impl);
+      if (func->is_entrypoint)
+         trans_func(&tctx, impl);
    }
+   nir_foreach_function_with_impl (func, impl, nir) {
+      if (!func->is_entrypoint)
+         trans_func(&tctx, impl);
+   }
+   ralloc_free(tctx.call_ids);
+   _mesa_hash_table_destroy(tctx.funcs, NULL);
 
    if (pco_should_print_shader(shader))
       pco_print_shader(shader, stdout, "before passes");

@@ -4331,6 +4331,7 @@ typedef struct nir_function {
    /* from SPIR-V function control */
    bool should_inline;
    bool dont_inline; /* from SPIR-V */
+   bool keep_call; /* XCLIPSE: nir_inline_functions leaves calls to this function (PCO subroutines) */
 
    /* Static workgroup size, if this is a kernel function in a library of OpenCL
     * kernels. Normally, the size in the shader info is used instead.

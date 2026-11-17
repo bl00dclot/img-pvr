@@ -88,6 +88,7 @@ enum pco_debug {
    PCO_DEBUG_NO_LITSHARED = BITFIELD64_BIT(25),
    PCO_DEBUG_NO_FETCHCOORD = BITFIELD64_BIT(26),
    PCO_DEBUG_NO_PREDCOAL = BITFIELD64_BIT(22),
+   PCO_DEBUG_NO_CALLS = BITFIELD64_BIT(24),
 };
 
 extern uint64_t pco_debug;
@@ -389,6 +390,14 @@ typedef struct _pco_func {
    unsigned vtxins; /** Number of vertex input registers used. */
 
    pco_ref emc; /** Execution mask counter register. */
+
+   /* XCLIPSE: subroutine calling convention. Arguments and results are passed in temps r0.., the
+    * execution mask counter (when a callee needs it) in the register after the arguments. */
+   unsigned param_chans; /** Argument channels (callee). */
+   unsigned ret_chans; /** Result channels (callee). */
+   bool uses_emc; /** Callee takes the caller's emc as its last argument. */
+   bool ra_done; /** Registers allocated (callees go first). */
+   bool cf_done; /** Control flow lowered. */
 
    unsigned enc_offset; /** Encoding offset. */
 } pco_func;
@@ -3211,7 +3220,11 @@ static inline unsigned pco_igrp_offset(pco_igrp *igrp)
 
 static inline unsigned pco_cf_node_offset(pco_cf_node *cf_node)
 {
-   pco_block *block = pco_cf_node_as_block(cf_node);
+   pco_block *block;
+   if (cf_node->type == PCO_CF_NODE_TYPE_FUNC)
+      block = pco_func_first_block(pco_cf_node_as_func(cf_node));
+   else
+      block = pco_cf_node_as_block(cf_node);
    pco_igrp *igrp = pco_first_igrp(block);
    if (!igrp) {
       block = pco_next_block_nonempty(block);

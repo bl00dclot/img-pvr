@@ -552,13 +552,21 @@ static nir_shader *load(const char *path, mesa_shader_stage stage, void *mem_ctx
       exit(1);
    }
    ralloc_steal(mem_ctx, nir);
+   if (getenv("PCO_PRINT_VTN"))
+      nir_print_shader(nir, stderr);
    NIR_PASS(_, nir, nir_lower_variable_initializers, nir_var_function_temp);
    NIR_PASS(_, nir, nir_lower_returns);
-   NIR_PASS(_, nir, nir_inline_functions);
+   if (nir->options->inline_functions)
+      nir->options->inline_functions(nir);
+   else
+      NIR_PASS(_, nir, nir_inline_functions);
+   if (getenv("PCO_PRINT_INL"))
+      nir_print_shader(nir, stderr);
    NIR_PASS(_, nir, nir_opt_copy_prop);
    NIR_PASS(_, nir, nir_opt_constant_folding);
    NIR_PASS(_, nir, nir_opt_deref);
-   nir_remove_non_cmat_call_entrypoints(nir);
+   if (!nir->options->inline_functions)
+      nir_remove_non_cmat_call_entrypoints(nir);
    NIR_PASS(_, nir, nir_lower_variable_initializers, ~0);
    NIR_PASS(_, nir, nir_split_var_copies);
    NIR_PASS(_, nir, nir_split_per_member_structs);

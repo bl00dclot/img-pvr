@@ -420,6 +420,10 @@ intrinsic("load_param", dest_comp=0, indices=[PARAM_IDX, ARG_NUM_LSB_ZERO], flag
 # for this, but vtn_bindgen needs to lower derefs.
 intrinsic("bindgen_return", src_comp=[0])
 
+# XCLIPSE: PCO subroutine call. src0 = the arguments packed in one vector, BASE = the callee's id
+# (parameter 0's driver_attributes), result = the callee's bindgen_return value.
+intrinsic("call_pco", src_comp=[-1], dest_comp=0, indices=[BASE])
+
 intrinsic("load_deref", dest_comp=0, src_comp=[-1],
           indices=[ACCESS], flags=[CAN_ELIMINATE])
 intrinsic("store_deref", src_comp=[-1, 0], indices=[WRITE_MASK, ACCESS])

@@ -376,6 +376,32 @@ static void setup_spill_base(pco_shader *shader,
                pco_ref_null());
 }
 
+/* XCLIPSE: a subroutine that calls another one keeps its own return address in a register (the link
+ * register holds only the latest br.link): savl after the argument reads, setl before the return. */
+static void save_link(pco_func *func)
+{
+   bool has_call = false;
+   pco_foreach_instr_in_func (instr, func)
+      has_call |= instr->op == PCO_OP_CALL;
+   if (!has_call)
+      return;
+
+   pco_ref link = pco_ref_new_vreg(func);
+   pco_block *first = pco_func_first_block(func);
+   pco_instr *fp = pco_first_instr(first);
+   pco_builder b = pco_builder_create(func,
+                                      fp && fp->op == PCO_OP_FPARAM ? pco_cursor_after_instr(fp)
+                                                                    : pco_cursor_before_block(first));
+   pco_savl(&b, link, .exec_cnd = PCO_EXEC_CND_EX_ZX);
+
+   pco_foreach_instr_in_func_safe (instr, func) {
+      if (instr->op != PCO_OP_FRET)
+         continue;
+      b.cursor = pco_cursor_before_instr(instr);
+      pco_setl(&b, link, .exec_cnd = PCO_EXEC_CND_EX_ZX);
+   }
+}
+
 static void spill(unsigned spill_index, pco_func *func, pco_ra_ctx *ctx)
 {
    unsigned spill_offset = ctx->spilled_temps++;
@@ -457,6 +483,27 @@ static void spill(unsigned spill_index, pco_func *func, pco_ra_ctx *ctx)
    pco_index(func->parent_shader, false);
 }
 
+/* XCLIPSE: channel u of an allocated vector reference (a temp register range). */
+static pco_ref reg_chan(pco_ref ref, unsigned u)
+{
+   assert(pco_ref_is_reg(ref) && pco_ref_get_reg_class(ref) == PCO_REG_CLASS_TEMP);
+   return pco_ref_hwreg(ref.val + u, PCO_REG_CLASS_TEMP);
+}
+
+static void add_copy(struct util_dynarray *copies, pco_ref dest, pco_ref src, unsigned *hi, unsigned *lo)
+{
+   pco_copy copy = { .src = src, .dest = dest };
+   util_dynarray_append(copies, copy);
+
+   unsigned d = pco_ref_get_temp(dest);
+   *hi = MAX2(*hi, d);
+   *lo = MIN2(*lo, d);
+   if (pco_ref_is_temp(src)) {
+      *hi = MAX2(*hi, pco_ref_get_temp(src));
+      *lo = MIN2(*lo, pco_ref_get_temp(src));
+   }
+}
+
 /**
  * \brief Performs register allocation on a function.
  *
@@ -466,8 +513,15 @@ static void spill(unsigned spill_index, pco_func *func, pco_ra_ctx *ctx)
  */
 static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
 {
-   /* TODO: support multiple functions and calls. */
-   assert(func->type == PCO_FUNC_TYPE_ENTRYPOINT);
+   /* XCLIPSE: subroutines are allocated callee first; a call clobbers the callee's temps r0..temps-1. */
+   unsigned kmax = 0;
+   pco_foreach_instr_in_func (instr, func) {
+      if (instr->op == PCO_OP_CALL) {
+         pco_func *callee = pco_cf_node_as_func(instr->target_cf_node);
+         assert(callee->ra_done);
+         kmax = MAX2(kmax, callee->temps);
+      }
+   }
 
    /* TODO: loop lifetime extension.
     * TODO: track successors/predecessors.
@@ -633,7 +687,7 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
 
    ra_set_finalize(ra_regs, NULL);
 
-   struct ra_graph *ra_graph = ra_alloc_interference_graph(ra_regs, num_vars);
+   struct ra_graph *ra_graph = ra_alloc_interference_graph(ra_regs, num_vars + kmax);
    ralloc_steal(ra_regs, ra_graph);
 
    /* Allocate and calculate live ranges. */
@@ -801,6 +855,27 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
 
       pco_foreach_instr_src_ssa (psrc, vec) {
          ra_add_node_interference(ra_graph, vec->dest[0].val, psrc->val);
+      }
+   }
+
+   /* XCLIPSE: a call destroys r0..k-1 (the callee's registers): forced nodes for those registers
+    * interfere with everything that is live across a call. */
+   for (unsigned r = 0; r < kmax; ++r)
+      ra_set_node_reg(ra_graph, num_vars + r, r);
+
+   pco_foreach_instr_in_func (instr, func) {
+      if (instr->op != PCO_OP_CALL)
+         continue;
+
+      unsigned k = pco_cf_node_as_func(instr->target_cf_node)->temps;
+      assert(!ctx->temp_alloc_offset);
+      for (unsigned var = 0; var < num_vars; ++var) {
+         if (live_ranges[var].start == ~0U || live_ranges[var].start >= instr->index ||
+             live_ranges[var].end <= instr->index)
+            continue;
+
+         for (unsigned r = 0; r < k; ++r)
+            ra_add_node_interference(ra_graph, var, num_vars + r);
       }
    }
 
@@ -1105,6 +1180,65 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
          }
       }
 
+      /* XCLIPSE: subroutine plumbing (all copies ignore the execution mask: arguments and results of
+       * masked-off lanes are never read). */
+      if (instr->op == PCO_OP_CALL || instr->op == PCO_OP_FPARAM || instr->op == PCO_OP_FRET) {
+         pco_builder cb = pco_builder_create(func, pco_cursor_before_instr(instr));
+         struct util_dynarray cp = UTIL_DYNARRAY_INIT;
+         unsigned hi = 0, lo = ~0U;
+         pco_func *callee = instr->op == PCO_OP_CALL ? pco_cf_node_as_func(instr->target_cf_node) : NULL;
+
+         if (instr->op == PCO_OP_CALL) {
+            unsigned n = callee->param_chans;
+            for (unsigned u = 0; u < n; ++u)
+               add_copy(&cp, pco_ref_hwreg(u, PCO_REG_CLASS_TEMP), reg_chan(instr->src[0], u), &hi, &lo);
+            if (callee->uses_emc)
+               add_copy(&cp,
+                        pco_ref_hwreg(n, PCO_REG_CLASS_TEMP),
+                        pco_ref_is_null(instr->src[1]) ? pco_zero : instr->src[1],
+                        &hi,
+                        &lo);
+            temps = MAX3(temps, n + callee->uses_emc, MAX2(callee->ret_chans, callee->temps));
+         } else if (instr->op == PCO_OP_FPARAM) {
+            if (!pco_ref_is_null(instr->dest[0]))
+               for (unsigned u = 0; u < func->param_chans; ++u)
+                  add_copy(&cp, reg_chan(instr->dest[0], u), pco_ref_hwreg(u, PCO_REG_CLASS_TEMP), &hi, &lo);
+            if (!pco_ref_is_null(instr->dest[1]))
+               add_copy(&cp, instr->dest[1], pco_ref_hwreg(func->param_chans, PCO_REG_CLASS_TEMP), &hi, &lo);
+            temps = MAX2(temps, func->param_chans + func->uses_emc);
+         } else {
+            for (unsigned u = 0; u < pco_ref_get_chans(instr->src[0]); ++u)
+               add_copy(&cp, pco_ref_hwreg(u, PCO_REG_CLASS_TEMP), reg_chan(instr->src[0], u), &hi, &lo);
+            temps = MAX2(temps, pco_ref_get_chans(instr->src[0]));
+         }
+
+         if (cp.size)
+            emit_copies(&cb, &cp, PCO_EXEC_CND_EX_ZX, hi, lo);
+         util_dynarray_fini(&cp);
+
+         if (instr->op == PCO_OP_CALL) {
+            pco_br(&cb,
+                   &callee->cf_node,
+                   .exec_cnd = PCO_EXEC_CND_EX_ZX,
+                   .branch_cnd = PCO_BRANCH_CND_EXEC_COND,
+                   .link = true);
+
+            struct util_dynarray rcp = UTIL_DYNARRAY_INIT;
+            hi = 0;
+            lo = ~0U;
+            for (unsigned u = 0; u < callee->ret_chans; ++u)
+               add_copy(&rcp, reg_chan(instr->dest[0], u), pco_ref_hwreg(u, PCO_REG_CLASS_TEMP), &hi, &lo);
+            if (rcp.size)
+               emit_copies(&cb, &rcp, PCO_EXEC_CND_EX_ZX, hi, lo);
+            util_dynarray_fini(&rcp);
+         } else if (instr->op == PCO_OP_FRET) {
+            pco_lapc(&cb, .exec_cnd = PCO_EXEC_CND_EX_ZX);
+         }
+
+         pco_instr_delete(instr);
+         continue;
+      }
+
       /* Drop no-ops. */
       if (instr->op == PCO_OP_MBYP &&
           (pco_ref_is_ssa(instr->src[0]) || pco_ref_is_vreg(instr->src[0])) &&
@@ -1188,9 +1322,26 @@ bool pco_ra(pco_shader *shader)
          alloc_max |= true;
    }
 
-   /* Perform register allocation for each function. */
+   /* Perform register allocation for each function, callees first (XCLIPSE: subroutines). */
    bool progress = false;
+   unsigned pending = list_length(&shader->funcs);
+   while (pending) {
+   unsigned before = pending;
    pco_foreach_func_in_shader (func, shader) {
+      if (func->ra_done)
+         continue;
+      bool ready = true;
+      pco_foreach_instr_in_func (instr, func)
+         if (instr->op == PCO_OP_CALL && !pco_cf_node_as_func(instr->target_cf_node)->ra_done)
+            ready = false;
+      if (!ready)
+         continue;
+      pending--;
+      func->ra_done = true;
+      if (func->type == PCO_FUNC_TYPE_CALLABLE) {
+         save_link(func);
+         pco_index(shader, false);
+      }
       ctx.state = PCO_RA_CTX_STATE_OPTIMAL;
       ctx.allocable_temps = opt_temps;
       if (alloc_max) {
@@ -1211,6 +1362,8 @@ bool pco_ra(pco_shader *shader)
       shader->data.common.temps = MAX2(shader->data.common.temps, func->temps);
       shader->data.common.vtxins =
          MAX2(shader->data.common.vtxins, func->vtxins);
+   }
+   assert(pending < before);
    }
 
    shader->data.common.spilled_temps = ctx.spilled_temps;

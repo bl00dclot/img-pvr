@@ -843,6 +843,13 @@ typedef struct nir_shader_compiler_options {
    bool driver_functions;
 
    /**
+    * XCLIPSE: if set, the Vulkan runtime calls this instead of nir_inline_functions() and
+    * nir_remove_non_cmat_call_entrypoints() (it must leave a shader with only the entrypoint and
+    * the functions it still calls). PCO keeps large, multiply-called functions as subroutines.
+    */
+   void (*inline_functions)(struct nir_shader *shader);
+
+   /**
     * If true, the driver will call nir_lower_int64 itself and the frontend
     * should not do so. This may enable better optimization around address
     * modes.

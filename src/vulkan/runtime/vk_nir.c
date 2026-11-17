@@ -300,13 +300,19 @@ vk_spirv_to_nir(struct vk_device *device,
     */
    NIR_PASS(_, nir, nir_lower_variable_initializers, nir_var_function_temp);
    NIR_PASS(_, nir, nir_lower_returns);
+   if (nir->options->inline_functions) {
+      /* XCLIPSE: the driver inlines selectively and removes the functions it does not keep. */
+      nir->options->inline_functions(nir);
+   } else {
    NIR_PASS(_, nir, nir_inline_functions);
+   }
    NIR_PASS(_, nir, nir_opt_copy_prop);
    NIR_PASS(_, nir, nir_opt_constant_folding);
    NIR_PASS(_, nir, nir_opt_deref);
 
    /* Pick off the single entrypoint that we want */
-   nir_remove_non_cmat_call_entrypoints(nir);
+   if (!nir->options->inline_functions)
+      nir_remove_non_cmat_call_entrypoints(nir);
 
    if (nir->info.stage == MESA_SHADER_FRAGMENT)
       NIR_PASS(_, nir, vk_nir_lower_input_attachment_loads);

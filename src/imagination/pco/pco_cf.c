@@ -24,6 +24,21 @@
 
 pco_ref pco_emc_ref(pco_func *func, pco_builder *b)
 {
+   if (pco_ref_is_null(func->emc) && func->type == PCO_FUNC_TYPE_CALLABLE) {
+      /* XCLIPSE: a subroutine continues the caller's execution mask counter (passed in a register) instead
+       * of starting a new one: lanes the caller masked off stay off. */
+      func->emc = pco_ref_new_vreg(func);
+      func->uses_emc = true;
+      pco_block *first = pco_func_first_block(func);
+      pco_instr *fp = pco_first_instr(first);
+      if (fp && fp->op == PCO_OP_FPARAM) {
+         fp->dest[1] = func->emc;
+      } else {
+         pco_builder fb = pco_builder_create(func, pco_cursor_before_block(first));
+         pco_fparam(&fb, pco_ref_null(), func->emc);
+      }
+   }
+
    if (pco_ref_is_null(func->emc)) {
       /* Allocate and initialize the emc. */
       func->emc = pco_ref_new_vreg(func);
@@ -480,6 +495,19 @@ static inline bool pco_lower_cf(pco_func *func)
       case PCO_CF_NODE_TYPE_BLOCK: {
          pco_block *block = pco_cf_node_as_block(cf_node);
          pco_foreach_instr_in_block_safe (instr, block) {
+            if (instr->op == PCO_OP_CALL) {
+               pco_func *callee = pco_cf_node_as_func(instr->target_cf_node);
+               if (callee->uses_emc) {
+                  if (func->type == PCO_FUNC_TYPE_CALLABLE) {
+                     pco_builder cb = pco_builder_create(func, pco_cursor_before_instr(instr));
+                     instr->src[1] = pco_emc_ref(func, &cb);
+                  } else {
+                     instr->src[1] = pco_ref_is_null(func->emc) ? pco_zero : func->emc;
+                  }
+               }
+               continue;
+            }
+
             if (instr->op != PCO_OP_BREAK && instr->op != PCO_OP_CONTINUE)
                continue;
 
@@ -530,12 +558,28 @@ static inline bool pco_lower_cf(pco_func *func)
  * \param[in,out] shader PCO shader.
  * \return True if the pass made progress.
  */
+static bool cf_func(pco_func *func, unsigned depth)
+{
+   assert(depth < 64);
+   if (func->cf_done)
+      return false;
+   func->cf_done = true;
+
+   /* XCLIPSE: callees first, a caller needs to know whether a callee takes the emc. */
+   pco_foreach_instr_in_func (instr, func) {
+      if (instr->op == PCO_OP_CALL)
+         cf_func(pco_cf_node_as_func(instr->target_cf_node), depth + 1);
+   }
+
+   return pco_lower_cf(func);
+}
+
 bool pco_cf(pco_shader *shader)
 {
    bool progress = false;
 
    pco_foreach_func_in_shader (func, shader) {
-      progress |= pco_lower_cf(func);
+      progress |= cf_func(func, 0);
    }
 
    return progress;

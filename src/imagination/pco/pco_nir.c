@@ -86,6 +86,8 @@ static const nir_shader_compiler_options nir_options = {
    .max_samples = 4,
 
    .io_options = nir_io_vectorizer_ignores_types,
+
+   .inline_functions = pco_nir_inline_functions,
 };
 
 /**

@@ -492,6 +492,8 @@ O_MUTEX = hw_op('mutex', [OM_MUTEX_OP], 0, 1)
 
 O_SAVL = hw_op('savl', [OM_EXEC_CND], 1, 0)
 
+O_LAPC = hw_op('lapc', [OM_EXEC_CND], 0, 0)
+
 # Combination (> 1 instructions per group).
 O_SCMP = hw_op('scmp', OM_ALU + [OM_TST_OP_MAIN], 1, 2, [], [[RM_ABS, RM_NEG], [RM_ABS, RM_NEG]])
 O_BCMP = hw_op('bcmp', OM_ALU + [OM_TST_OP_MAIN, OM_TST_TYPE_MAIN], 1, 2, [], [[RM_ABS, RM_NEG], [RM_ABS, RM_NEG]])
@@ -557,6 +559,12 @@ O_SMP_WRT_DYNIDX = pseudo_op('smp.wrt.dynidx', OM_ALU_RPT1 + [OM_DIM, OM_PROJ, O
                                                               OM_LOD_MODE, OM_PPLOD, OM_TAO, OM_SOO,
                                                               OM_SNO, OM_SB_MODE, OM_MCU_CACHE_MODE_ST,
                                                               OM_ARRAY, OM_INTEGER, OM_SCHEDSWAP, OM_F16], 0, 10)
+
+# XCLIPSE: subroutine calls. call: dests = [results vec], srcs = [args vec, emc]; fparam: dests = [args vec or null, emc
+# vreg or null]; fret: srcs = [results vec]. Expanded in pco_ra.c into movs, br.link and lapc.
+O_CALL = pseudo_op('call', [], 1, 2, [], [], True)
+O_FPARAM = pseudo_op('fparam', [], 2, 0)
+O_FRET = pseudo_op('fret', [], 0, 1)
 
 O_BREAK = pseudo_op('break', [OM_EXEC_CND])
 O_CONTINUE = pseudo_op('continue', [OM_EXEC_CND])

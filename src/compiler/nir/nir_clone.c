@@ -768,6 +768,7 @@ nir_function_clone(nir_shader *ns, const nir_function *fxn)
    nfxn->is_preamble = fxn->is_preamble;
    nfxn->should_inline = fxn->should_inline;
    nfxn->dont_inline = fxn->dont_inline;
+   nfxn->keep_call = fxn->keep_call;
    nfxn->is_subroutine = fxn->is_subroutine;
    nfxn->driver_attributes = fxn->driver_attributes;
    nfxn->is_tmp_globals_wrapper = fxn->is_tmp_globals_wrapper;

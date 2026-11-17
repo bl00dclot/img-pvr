@@ -221,6 +221,9 @@ inline_functions_pass(nir_builder *b,
 
    assert(!call->indirect_callee.ssa);
 
+   if (call->callee->keep_call)
+      return false;
+
    if (b->shader->options->driver_functions &&
        b->shader->info.stage == MESA_SHADER_KERNEL) {
       bool last_instr = (instr == nir_block_last_instr(instr->block));

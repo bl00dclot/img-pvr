@@ -913,6 +913,11 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
                      src_divergent(instr->src[1], state);
       break;
 
+   case nir_intrinsic_call_pco:
+      /* XCLIPSE: the callee reads nothing but its packed arguments (pco_nir_calls.c). */
+      is_divergent = src_divergent(instr->src[0], state);
+      break;
+
    case nir_intrinsic_load_param:
       is_divergent =
          !state->impl->function->params[nir_intrinsic_param_idx(instr)].is_uniform;

@@ -623,6 +623,7 @@ nir_function_create(nir_shader *shader, const char *name)
    func->cmat_call = false;
    func->is_preamble = false;
    func->dont_inline = false;
+   func->keep_call = false;
    func->should_inline = false;
    func->driver_attributes = 0;
    func->is_subroutine = false;
