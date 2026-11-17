@@ -124,16 +124,18 @@ static inline bool can_pred_exec(pco_if *pif)
        body_has_non_preds(&pif->else_body))
       return false;
 
-   /* XCLIPSE: a uniform condition keeps a real branch (cndst/br) when the
-    * bodies hold more than 5 instructions: all invocations then skip the body
-    * together instead of executing it predicated off. Swept 0-8 on the game
-    * corpus: bodies of 2-5 cost +13..+19 groups in the lean fs as branches
-    * (static count only; no gain), above 5 never worse; the vkbench
-    * ubo/ubo128 bodies are 11-19, so any threshold up to 10 gives their code.
+   /* XCLIPSE: a uniform condition keeps a real branch (cndst/br) when the bodies hold more than 7 instructions
+    * (counted before the phi copies are merged, so a body of N ALU ops counts N+2). vkbench ubs1..8 (10 uniform ifs,
+    * N dependent fmads each; flags all off / every other on / all on, 680 MHz, 3D ms): a taken branch costs about
+    * 4 groups more than the predicated form (flag test, cndst, br, cndend), a skipped one costs a flat 1.075 ms.
+    * Branch/predicate ratio at flags off / half / on: N=4 0.87/1.13/1.32, N=6 0.81/1.06/1.25, N=8 0.74/1.00/1.21:
+    * predication is never worse than 1.35x, a branch up to 1.5x at N=1 and 1.3x at N=4; they cross at half the flags
+    * on for N=8. Bodies of up to 5 ops therefore stay predicated (the old limit 5 branched N>=4, 31 % slower with all flags on
+    * and only 13 % faster with all off). N=6 is a tie. The game corpus has no uniform body of 6-7 ops: bench-only.
     */
    if (pif->uniform_cond && !PCO_DEBUG(NO_UBRANCH) &&
        body_instr_count(&pif->then_body) + body_instr_count(&pif->else_body) >
-          5)
+          7)
       return false;
 
    return true;

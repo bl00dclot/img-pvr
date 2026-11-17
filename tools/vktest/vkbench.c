@@ -101,6 +101,7 @@ static const struct {
 } frags[] = {
 #define F(n) { #n, spv_##n##_frag, sizeof(spv_##n##_frag) }
    F(fill), F(tv), F(tf), F(td), F(c1), F(c2), F(fetch), F(disc), F(alu), F(alum), F(tvm), F(ubo), F(ubo128), F(ubo128p), F(ubo128k), F(ubo128k0), F(ubox),
+   F(ubs1), F(ubs2), F(ubs3), F(ubs4), F(ubs5), F(ubs6), F(ubs7), F(ubs8),
 #undef F
 };
 
@@ -221,7 +222,8 @@ int main(int argc, char **argv)
    const int blend = !strcmp(mode, "blend") || !strcmp(mode, "blendc");
    const int load = !strcmp(mode, "blend") || !strcmp(mode, "load");
    const int u128k = !strcmp(mode, "u128k"), u128k0 = !strcmp(mode, "u128k0"); /* XCLIPSE: ubogap: flags as shader constants */
-   const int u128p = !strcmp(mode, "u128p") || u128k || u128k0, u128i = !strcmp(mode, "u128i");
+   const int ubs = !strncmp(mode, "ubs", 3) && mode[3] >= '1' && mode[3] <= '8' && !mode[4]; /* XCLIPSE: ubrest: ubs<N> = N-instruction bodies, push constants */
+   const int u128p = !strcmp(mode, "u128p") || u128k || u128k0 || ubs, u128i = !strcmp(mode, "u128i");
    const int u128d = !strcmp(mode, "u128d"), u128h = !strcmp(mode, "u128h");
    const int ubo = !strcmp(mode, "ubo"), ubod = !strcmp(mode, "ubod");
    /* XCLIPSE: ubofix. UBO_DYN=whole|range (mode ubo): binding 1 is a UNIFORM_BUFFER_DYNAMIC in a 4096 B host-visible buffer.
@@ -240,7 +242,7 @@ int main(int argc, char **argv)
    const int ubox = !strcmp(mode, "ubox");
    const int ubox_pad = ubox && getenv("UBO_PAD") ? atoi(getenv("UBO_PAD")) : 0;
    const int has_b1 = ubo_buf || u128i;
-   const char *frag_name = ubox ? "ubox" : (blend || load) ? "fill" : u128k ? "ubo128k" : u128k0 ? "ubo128k0" : u128p ? "ubo128p" : (u128h || u128d || u128i) ? "ubo128"
+   const char *frag_name = ubox ? "ubox" : (blend || load) ? "fill" : ubs ? mode : u128k ? "ubo128k" : u128k0 ? "ubo128k0" : u128p ? "ubo128p" : (u128h || u128d || u128i) ? "ubo128"
                            : ubod ? "ubo" : mode;
    int frag = -1;
    for (unsigned i = 0; i < sizeof(frags) / sizeof(frags[0]); i++)
@@ -407,7 +409,7 @@ int main(int argc, char **argv)
             u128[i] = 0.05f + 0.03f * (float)(i % 11);
          int32_t *m = (int32_t *)u128 + 20;
          for (unsigned i = 0; i < 12; i++)
-            m[i] = uf ? atoi(uf) != 0 : ((i * 7u + 3u) % 5u) != 0;
+            m[i] = uf ? (uf[0] == 'h' ? (i % 2) == 0 : atoi(uf) != 0) : /* UBO_FLAGS=h: every other flag on (ubrest) */ ((i * 7u + 3u) % 5u) != 0;
       }
    }
    VkBuffer ubo_vkbuf = VK_NULL_HANDLE;
