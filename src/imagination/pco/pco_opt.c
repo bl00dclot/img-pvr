@@ -1042,7 +1042,16 @@ bool pco_opt_coalesce_vreg_stores(pco_shader *shader)
                 !pco_ref_is_ssa(mov->src[0]) || pco_ref_has_mods_set(mov->src[0]) ||
                 pco_ref_has_mods_set(mov->dest[0]) ||
                 (pco_instr_has_olchk(mov) && pco_instr_get_olchk(mov)) ||
-                pco_instr_get_exec_cnd(mov) != PCO_EXEC_CND_E1_ZX)
+                !pco_instr_has_exec_cnd(mov))
+               continue;
+
+            /* XCLIPSE: a copy under if(p0)/if(!p0) (the body of an if-converted `if`, pco_cf.c) merges with a
+             * producer under the same condition: an instance whose condition fails executes neither, so the
+             * register keeps its old value either way (the phi's else value), and `if(c) op vreg` equals
+             * `if(c) op tmp; if(c) mbyp vreg, tmp` while p0 is unchanged between them (checked below).
+             * Ignorepe (ex_zx) is left alone. PCO_DEBUG=no_predcoal keeps the old unconditional-only rule. */
+            enum pco_exec_cnd cnd = pco_instr_get_exec_cnd(mov);
+            if (cnd == PCO_EXEC_CND_EX_ZX || (cnd != PCO_EXEC_CND_E1_ZX && PCO_DEBUG(NO_PREDCOAL)))
                continue;
 
             pco_ref vreg = mov->dest[0];
@@ -1056,7 +1065,7 @@ bool pco_opt_coalesce_vreg_stores(pco_shader *shader)
             /* Only real hardware ops with the default execution condition (the destination is then just a
              * temp), not pseudo ops, vec/comp plumbing or atomics. */
             if (pco_op_info[prod->op].type == PCO_OP_TYPE_PSEUDO || !pco_instr_has_exec_cnd(prod) ||
-                pco_instr_get_exec_cnd(prod) != PCO_EXEC_CND_E1_ZX)
+                pco_instr_get_exec_cnd(prod) != cnd)
                continue;
 
             if (pco_instr_has_atom(prod) && pco_instr_get_atom(prod))
@@ -1069,6 +1078,11 @@ bool pco_opt_coalesce_vreg_stores(pco_shader *shader)
                   touched |= ps->val == vreg.val;
                pco_foreach_instr_dest_vreg (pd, i)
                   touched |= pd->val == vreg.val;
+               /* The shared exec condition reads p0: nothing in between may write a predicate. */
+               if (cnd != PCO_EXEC_CND_E1_ZX) {
+                  pco_foreach_instr_dest (pd, i)
+                     touched |= pco_ref_is_pred(*pd);
+               }
                if (touched)
                   break;
             }

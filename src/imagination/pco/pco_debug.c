@@ -58,6 +58,7 @@ static const struct debug_named_value pco_debug_options[] = {
    { "no_scrtree", PCO_DEBUG_NO_SCRTREE, "XCLIPSE: small indirectly indexed temp arrays go to scratch memory, not to if/else trees (A/B)." },
    { "no_litshared", PCO_DEBUG_NO_LITSHARED, "XCLIPSE: float and integer literals stay `bbyp0bm_imm32` groups (no literal pool in shared registers) (A/B)." },
    { "no_fetchcoord", PCO_DEBUG_NO_FETCHCOORD, "XCLIPSE: texelFetch coordinates lowered as before (A/B)." },
+   { "no_predcoal", PCO_DEBUG_NO_PREDCOAL, "XCLIPSE: keep the copy into a phi register after a predicated producer (A/B)." },
    DEBUG_NAMED_VALUE_END,
 };
 
