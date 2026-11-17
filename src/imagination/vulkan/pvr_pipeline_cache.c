@@ -315,6 +315,11 @@ static void io_common(struct pvr_cache_io *io, pco_common_data *c)
       IO_INT(r->uses, ~0u);
    }
 
+   IO_INT(c->lit_count, PCO_LIT_MAX);
+   IO_INT(c->lit_start, PVR_CACHED_MAX_SHARED_AO);
+   for (unsigned u = 0; u < ARRAY_SIZE(c->lit_vals); u++)
+      IO_INT(c->lit_vals[u], ~0u);
+
    IO_RANGE(c->point_sampler);
    IO_RANGE(c->ia_sampler);
 
@@ -564,9 +569,9 @@ static bool io_xfb(struct pvr_cache_io *io, void *mem_ctx, nir_xfb_info **xfb)
  * until the walkers are looked at.
  */
 #if UINTPTR_MAX == 0xffffffffu
-static_assert(sizeof(pco_data) == 3328, "pco_data changed: update io_*()");
+static_assert(sizeof(pco_data) == 3592, "pco_data changed: update io_*()");
 #else
-static_assert(sizeof(pco_data) == 3384, "pco_data changed: update io_*()");
+static_assert(sizeof(pco_data) == 3648, "pco_data changed: update io_*()");
 #endif
 static_assert(sizeof(nir_xfb_info) == 24, "nir_xfb_info changed: update io_xfb()");
 
@@ -956,13 +961,27 @@ static bool pvr_cached_ubo_ranges_match(const pco_data *d,
    return true;
 }
 
+/* XCLIPSE: the literal pool (pco_nir_analyze_lits) is DMA'd by the stage's descriptor program into the registers
+ * lit_start.. of the stage's shared allocation: a vertex or fragment stage, inside what it allocates. */
+static bool pvr_cached_lits_match(const pco_data *d, int stage)
+{
+   const pco_common_data *c = &d->common;
+
+   if (!c->lit_count)
+      return true;
+
+   return (stage == MESA_SHADER_VERTEX || stage == MESA_SHADER_FRAGMENT) && c->lit_count <= PCO_LIT_MAX &&
+          c->lit_start < c->shareds && c->lit_count <= c->shareds - c->lit_start;
+}
+
 static bool pvr_cached_stage_matches(const struct pvr_cached_stage *stage,
                                      int mesa_stage,
                                      const struct vk_pipeline_layout *layout)
 {
    return pvr_cached_desc_sets_match(&stage->data, mesa_stage, layout) &&
           pvr_cached_push_consts_match(&stage->data, mesa_stage, layout) &&
-          pvr_cached_ubo_ranges_match(&stage->data, mesa_stage, layout);
+          pvr_cached_ubo_ranges_match(&stage->data, mesa_stage, layout) &&
+          pvr_cached_lits_match(&stage->data, mesa_stage);
 }
 
 /* Tile buffer addresses are looked up by count / stride at draw time. */

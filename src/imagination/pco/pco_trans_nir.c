@@ -4537,6 +4537,20 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
 }
 
 /**
+ * XCLIPSE: a 32-bit literal of the shader's pool (pco_nir_lits, pco_fit_lits) is read from its shared register
+ * instead of loaded by an `imm32` group; pco_opt then forwards the read into the ALU source that uses it.
+ */
+static pco_instr *trans_lit(trans_ctx *tctx, pco_ref dest, uint32_t val)
+{
+   const pco_common_data *common = &tctx->shader->data.common;
+   int lit = pco_find_lit(common, val);
+   if (lit < 0)
+      return NULL;
+
+   return pco_mbyp(&tctx->b, dest, pco_ref_hwreg(common->lit_start + lit, PCO_REG_CLASS_SHARED));
+}
+
+/**
  * \brief Translates a NIR load constant instruction into PCO.
  *
  * \param[in] tctx Translation context.
@@ -4573,6 +4587,12 @@ static pco_instr *trans_const(trans_ctx *tctx, nir_load_const_instr *nconst)
       dest = pco_ref_bits(dest, 32);
       imm = pco_ref_bits(imm, 32);
 
+      if (num_bits == 32) {
+         pco_instr *lit = trans_lit(tctx, dest, val);
+         if (lit)
+            return lit;
+      }
+
       return pco_movi32(&tctx->b, dest, imm);
    }
 
@@ -4584,7 +4604,8 @@ static pco_instr *trans_const(trans_ctx *tctx, nir_load_const_instr *nconst)
       pco_ref imm =
          pco_ref_imm(val, pco_bits(num_bits), pco_ref_get_dtype(dest));
 
-      pco_movi32(&tctx->b, comps[c], imm);
+      if (num_bits != 32 || !trans_lit(tctx, comps[c], val))
+         pco_movi32(&tctx->b, comps[c], imm);
    }
 
    pco_instr *instr = pco_vec(&tctx->b, dest, chans, comps);

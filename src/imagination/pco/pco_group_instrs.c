@@ -389,8 +389,13 @@ static bool coissue_encodable(const pco_instr *i, const pco_instr *j)
           pco_igrp_dest_variant_fits(&tmp, &dv);
 }
 
-static pco_instr *coissue_find_mate(pco_block *block, pco_instr *i)
+/* XCLIPSE: *swap is set when the mate has to take phase 0 and `i` phase 1: only phase 0's sources (S0-S2) read shared
+ * registers (coissue_ref_ok), and a literal read from the pool (pco_nir_analyze_lits) is a shared source of the later
+ * instruction as often as of the earlier one. */
+static pco_instr *coissue_find_mate(pco_block *block, pco_instr *i, bool *swap)
 {
+   *swap = false;
+
    if (!coissue_instr_ok(i, false, false))
       return NULL;
 
@@ -402,10 +407,16 @@ static pco_instr *coissue_find_mate(pco_block *block, pco_instr *i)
 
       /* The end flag may only sit on a group that stays last. */
       bool adjacent = pos == i->link.next;
-      if (coissue_instr_ok(j, adjacent, true) &&
-          !coissue_writes_read(i, j) && !coissue_writes_write(i, j) &&
-          coissue_can_move_across(block, i, j) && coissue_encodable(i, j))
-         return j;
+      if (!coissue_writes_read(i, j) && !coissue_writes_write(i, j) && coissue_can_move_across(block, i, j)) {
+         if (coissue_instr_ok(j, adjacent, true) && coissue_encodable(i, j))
+            return j;
+
+         if (!PCO_DEBUG(NO_LITSHARED) && coissue_instr_ok(i, false, true) && coissue_instr_ok(j, adjacent, false) &&
+             coissue_encodable(j, i)) {
+            *swap = true;
+            return j;
+         }
+      }
 
       /* Anything that is not plain ALU work stops the search. */
       if (!coissue_passable(j))
@@ -472,9 +483,15 @@ static void pco_pair_to_igrp(pco_builder *b,
                              pco_igrp *igrp,
                              unsigned *offset_bytes)
 {
-   bool end = pco_instr_has_end(j) && pco_instr_get_end(j);
-   if (end)
-      pco_instr_set_mod(j, PCO_OP_MOD_END, 0);
+   /* The end flag sits on the later instruction of the pair, whichever phase it takes. */
+   bool end = false;
+   for (unsigned e = 0; e < 2; ++e) {
+      pco_instr *x = e ? j : i;
+      if (pco_instr_has_end(x) && pco_instr_get_end(x)) {
+         end = true;
+         pco_instr_set_mod(x, PCO_OP_MOD_END, 0);
+      }
+   }
 
    igrp->hdr.oporg = PCO_OPORG_P0_P1;
    igrp->hdr.olchk = false;
@@ -554,12 +571,16 @@ bool pco_group_instrs(pco_shader *shader)
             pco_instr *instr = list_entry(pos, pco_instr, link);
             pos = pos->next;
 
-            pco_instr *mate = coissue ? coissue_find_mate(block, instr) : NULL;
+            bool swap = false;
+            pco_instr *mate = coissue ? coissue_find_mate(block, instr, &swap) : NULL;
             igrp = pco_igrp_create(func);
             if (mate) {
                if (&mate->link == pos)
                   pos = pos->next;
-               pco_pair_to_igrp(&b, instr, mate, igrp, &offset_bytes);
+               if (swap)
+                  pco_pair_to_igrp(&b, mate, instr, igrp, &offset_bytes);
+               else
+                  pco_pair_to_igrp(&b, instr, mate, igrp, &offset_bytes);
             } else {
                pco_instr_to_igrp(&b, instr, igrp, &offset_bytes);
             }

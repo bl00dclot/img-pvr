@@ -6553,6 +6553,15 @@ static VkResult pvr_setup_descriptor_mappings(
             break;
          }
 
+         case PVR_BUFFER_TYPE_LITERALS:
+            /* XCLIPSE: the literal pool made with the pipeline; its address does not change. */
+            assert(descriptor_state->static_consts);
+            PVR_WRITE(qword_buffer,
+                      descriptor_state->static_consts->dev_addr.addr,
+                      special_buff_entry->const_offset,
+                      pds_info->data_size_in_dwords);
+            break;
+
          case PVR_BUFFER_TYPE_GLOBAL_SHMEM: {
             assert(stage == PVR_STAGE_ALLOCATION_COMPUTE);
             assert(data->cs.global_shmem);

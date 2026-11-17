@@ -493,6 +493,7 @@ static VkResult pvr_pds_descriptor_program_create_and_upload(
    VkResult result;
 
    *pds_info = (struct pvr_pds_info){ 0 };
+   descriptor_state->static_consts = NULL;
 
    for (unsigned desc_set = 0; desc_set < layout->set_count; ++desc_set) {
       const struct pvr_descriptor_set_layout *set_layout =
@@ -629,6 +630,25 @@ static VkResult pvr_pds_descriptor_program_create_and_upload(
          .type = PVR_BUFFER_TYPE_GLOBAL_SHMEM,
          .size_in_dwords = sizeof(uint64_t) / sizeof(uint32_t),
          .destination = data->cs.shmem.start,
+      };
+   }
+
+   /* XCLIPSE: the literal pool, from a buffer made with the pipeline (static_consts). */
+   if (data->common.lit_count) {
+      assert(program.buffer_count < PVR_PDS_MAX_BUFFERS);
+      result = pvr_gpu_upload(device,
+                              device->heaps.general_heap,
+                              data->common.lit_vals,
+                              data->common.lit_count * sizeof(uint32_t),
+                              16,
+                              &descriptor_state->static_consts);
+      if (result != VK_SUCCESS)
+         goto err_free_entries;
+
+      program.buffers[program.buffer_count++] = (struct pvr_pds_buffer){
+         .type = PVR_BUFFER_TYPE_LITERALS,
+         .size_in_dwords = data->common.lit_count,
+         .destination = data->common.lit_start,
       };
    }
 
@@ -3031,6 +3051,10 @@ static void pvr_setup_descriptors(pco_data *data,
       break;
    }
 
+   /* XCLIPSE: the literal pool (pco_nir_analyze_lits) goes before the UBO ranges: a register of it replaces a whole
+    * instruction group per use, a range register an ld. pco_fit_lits leaves room for the ranges when the stage is
+    * small enough for them to matter. */
+   pco_fit_lits(&data->common, max_shareds);
    pco_fit_ubo_ranges(&data->common, max_shareds);
 }
 
@@ -3824,6 +3848,7 @@ pvr_graphics_shaders_compile(struct pvr_device *const device,
       pco_lower_nir(pco_ctx, nir_shaders[stage], &shader_data[stage]);
 
       pco_postprocess_nir(pco_ctx, nir_shaders[stage], &shader_data[stage]);
+      pco_nir_analyze_lits(nir_shaders[stage], &shader_data[stage]);
 
       pvr_postprocess_shader_data(&shader_data[stage],
                                   nir_shaders[stage],
@@ -3845,16 +3870,16 @@ pvr_graphics_shaders_compile(struct pvr_device *const device,
       if (!nir_shaders[stage])
          continue;
 
-      *pco = pco_trans_nir(pco_ctx,
-                           nir_shaders[stage],
-                           &shader_data[stage],
-                           shader_mem_ctx);
+      /* XCLIPSE: also drops the literal pool when it does not shrink the shader (pco_trans_process_nir). */
+      *pco = pco_trans_process_nir(pco_ctx,
+                                   nir_shaders[stage],
+                                   &shader_data[stage],
+                                   shader_mem_ctx);
       if (!*pco) {
          result = VK_ERROR_INITIALIZATION_FAILED;
          goto err_free_build_context;
       }
 
-      pco_process_ir(pco_ctx, *pco);
       pco_encode_ir(pco_ctx, *pco);
    }
 

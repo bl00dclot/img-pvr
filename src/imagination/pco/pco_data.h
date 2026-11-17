@@ -18,6 +18,7 @@
 #include "nir/nir_lower_blend.h"
 #include "nir/nir_xfb_info.h"
 #include "util/format/u_format.h"
+#include "util/macros.h"
 
 #include <stdbool.h>
 
@@ -230,6 +231,16 @@ typedef struct _pco_ubo_range {
    unsigned uses; /** Reads of the range's dwords in the shader (the driver drops the least dense range first). */
 } pco_ubo_range;
 
+/* XCLIPSE: literals read from shared registers (pco_nir_lits.c). Every 32-bit constant that has no hardware constant
+ * register costs a whole `bbyp0bm_imm32` group; the descriptor PDS program DMAs the shader's distinct literals into
+ * shared registers once per bind and ALU sources read them directly (board 6 lane alufloor, lanes/alufloor.md). */
+#define PCO_LIT_MAX 64
+
+/* A pool must not take a stage past what its tiles-in-flight and the job's 8-bit max_shared_registers allow: the pool is
+ * cut so that a stage that fits under PCO_LIT_KEEP_UNDER without it still does with it and with its UBO ranges. */
+#define PCO_LIT_KEEP_UNDER 248
+#define PCO_LIT_DIRECT_LIMIT 256
+
 /** PCO common data. */
 typedef struct _pco_common_data {
    /** System value mappings. */
@@ -244,6 +255,12 @@ typedef struct _pco_common_data {
    /** UBO ranges read from shared registers (XCLIPSE, see PCO_UBO_PUSH_BUDGET). */
    unsigned ubo_range_count;
    pco_ubo_range ubo_ranges[PCO_UBO_PUSH_MAX_RANGES];
+
+   /** Literal pool (XCLIPSE): lit_vals[0..lit_count) live in shared registers lit_start..; sorted by uses, set by the
+    * compiler (lit_vals, lit_count) and the driver (lit_start). */
+   unsigned lit_count;
+   unsigned lit_start;
+   uint32_t lit_vals[PCO_LIT_MAX];
 
    pco_range point_sampler;
    pco_range ia_sampler;
@@ -279,6 +296,51 @@ typedef struct _pco_common_data {
    bool image_sliced_view_of_3d;
    bool multiview;
 } pco_common_data;
+
+/** The literal pool slot holding `val`, or -1. */
+static inline int pco_find_lit(const pco_common_data *common, uint32_t val)
+{
+   for (unsigned u = 0; u < common->lit_count; ++u)
+      if (common->lit_vals[u] == val)
+         return u;
+
+   return -1;
+}
+
+/**
+ * XCLIPSE: gives the literal pool its shared registers (after everything else except the UBO ranges), cutting it
+ * (least used literal last in the array) to fit `limit` and the PCO_LIT_KEEP_UNDER rule. Run before pco_fit_ubo_ranges.
+ *
+ * \param[in,out] common Common data; lit_count, lit_start and shareds change.
+ * \param[in] limit Most shared registers the stage may use.
+ */
+static inline void pco_fit_lits(pco_common_data *common, unsigned limit)
+{
+   if (!common->lit_count)
+      return;
+
+   unsigned ubo = 0;
+   for (unsigned u = 0; u < common->ubo_range_count; ++u)
+      ubo += common->ubo_ranges[u].count;
+   if (ubo)
+      ubo += 3; /* alignment */
+
+   unsigned start = (common->shareds + 3) & ~3u;
+   /* A register past the direct range (index > 255, ROGUE_MAX_REG_OFFSET) is read through the index register, which
+    * costs an imm32 group per read: the pool has to sit below 256. */
+   unsigned cap = MIN2(limit, PCO_LIT_DIRECT_LIMIT);
+   if (start + ubo <= PCO_LIT_KEEP_UNDER)
+      cap = MIN2(cap, PCO_LIT_KEEP_UNDER - ubo);
+
+   if (start >= cap) {
+      common->lit_count = 0;
+      return;
+   }
+
+   common->lit_count = MIN2(common->lit_count, cap - start);
+   common->lit_start = start;
+   common->shareds = start + common->lit_count;
+}
 
 /** The promoted range holding dwords [offset, offset + count) of a UBO element, or NULL. */
 static inline const pco_ubo_range *pco_find_ubo_range(const pco_common_data *common,

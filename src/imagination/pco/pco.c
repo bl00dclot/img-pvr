@@ -459,3 +459,61 @@ enum pco_pck_format pco_pipe_to_pck_format(enum pipe_format format,
 
    return pck_format;
 }
+
+static unsigned count_igrps(pco_shader *shader)
+{
+   unsigned count = 0;
+
+   pco_foreach_func_in_shader (func, shader) {
+      pco_foreach_igrp_in_func (igrp, func) {
+         count++;
+      }
+   }
+
+   return count;
+}
+
+/**
+ * \brief Translates and processes a shader, keeping its literal pool only where it makes the code smaller.
+ *
+ * XCLIPSE: the literal pool (pco_nir_analyze_lits) turns `imm32` groups into shared-register ALU sources, but a
+ * source that reads a shared register cannot sit in co-issue phase 1 (pco_group_instrs.c), so in a shader whose
+ * float operations pair up the pool can cost more pairs than it saves groups (corpus: fx_edge_detect +4). The
+ * shader is processed both ways and the pool is dropped (data->common.lit_count = 0, its registers stay reserved)
+ * unless it saves at least one group. Pools are compiled twice, nothing else.
+ *
+ * \param[in] ctx PCO compiler context.
+ * \param[in] nir NIR shader.
+ * \param[in,out] data Shader data; the pool is dropped from it if the alternative wins.
+ * \param[in] mem_ctx Memory context for the shader.
+ * \return The processed (not yet encoded) shader, or NULL on failure.
+ */
+pco_shader *pco_trans_process_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
+{
+   pco_shader *shader = pco_trans_nir(ctx, nir, data, mem_ctx);
+   if (!shader)
+      return NULL;
+
+   pco_process_ir(ctx, shader);
+
+   if (!data->common.lit_count)
+      return shader;
+
+   pco_data alt = *data;
+   alt.common.lit_count = 0;
+
+   pco_shader *alt_shader = pco_trans_nir(ctx, nir, &alt, mem_ctx);
+   if (!alt_shader)
+      return shader;
+
+   pco_process_ir(ctx, alt_shader);
+
+   if (count_igrps(shader) < count_igrps(alt_shader)) {
+      ralloc_free(alt_shader);
+      return shader;
+   }
+
+   ralloc_free(shader);
+   *data = alt;
+   return alt_shader;
+}

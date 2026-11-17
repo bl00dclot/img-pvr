@@ -85,6 +85,7 @@ enum pco_debug {
    PCO_DEBUG_NO_SHAREDSRC = BITFIELD64_BIT(21),
    /* Bits 22-27 are used by other lanes (ubrest, sopblend, ...). */
    PCO_DEBUG_NO_SCRTREE = BITFIELD64_BIT(28),
+   PCO_DEBUG_NO_LITSHARED = BITFIELD64_BIT(25),
 };
 
 extern uint64_t pco_debug;
@@ -1818,6 +1819,7 @@ static_assert(sizeof(pco_smp_flags) == sizeof(uint16_t),
 
 /* PCO IR passes. */
 bool pco_const_imms(pco_shader *shader);
+bool pco_has_const_reg(uint32_t imm);
 bool pco_bool(pco_shader *shader);
 bool pco_cf(pco_shader *shader);
 bool pco_dce(pco_shader *shader);

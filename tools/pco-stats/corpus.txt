@@ -24,3 +24,6 @@ bench/ubo128p bench:vert.vert  bench:ubo128p.frag
 bench/ubowide  bench:vert.vert  stats:ubowide.frag
 bench/ubowidevs  stats:ubowide.vert  stats:ubowidevs.frag
 bench/ubox  bench:vert.vert  bench:ubox.frag
+# alufloor (board 6): score6's T6 shaders (texelFetch coordinates, literals)
+probe/t6fp    probe:fs.vert      probe:t6fp.frag
+probe/t6smp   probe:t6smp.vert   probe:t6smp.frag

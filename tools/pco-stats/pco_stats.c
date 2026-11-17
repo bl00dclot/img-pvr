@@ -505,9 +505,10 @@ static void setup_descriptors(pco_data *data, nir_shader *nir, const struct layo
    }
    /* The promoted UBO ranges, last, fitted into the stage's shared registers like pvr_setup_descriptors() does (the same
     * pco_fit_ubo_ranges; compute is not modelled). */
-   pco_fit_ubo_ranges(&data->common,
-                      nir->info.stage == MESA_SHADER_VERTEX ? ROGUE_MAX_VERTEX_SHARED_REGISTERS
-                                                            : ROGUE_MAX_PIXEL_SHARED_REGISTERS);
+   const unsigned max_shareds =
+      nir->info.stage == MESA_SHADER_VERTEX ? ROGUE_MAX_VERTEX_SHARED_REGISTERS : ROGUE_MAX_PIXEL_SHARED_REGISTERS;
+   pco_fit_lits(&data->common, max_shareds); /* the literal pool goes first, as in pvr_setup_descriptors() */
+   pco_fit_ubo_ranges(&data->common, max_shareds);
 }
 
 static void spirv_debug(void *priv, enum nir_spirv_debug_level level, size_t off, const char *msg)
@@ -762,6 +763,7 @@ usage:
 
       pco_lower_nir(ctx, nir, d);
       pco_postprocess_nir(ctx, nir, d);
+      pco_nir_analyze_lits(nir, d);
 
       /* pvr_postprocess_shader_data() */
       if (s == MESA_SHADER_VERTEX) {
@@ -794,12 +796,11 @@ usage:
    for (unsigned s = 0; s < MESA_SHADER_STAGES; s++) {
       if (!nirs[s])
          continue;
-      pco_shader *sh = pco_trans_nir(ctx, nirs[s], &data[s], mem_ctx);
+      pco_shader *sh = pco_trans_process_nir(ctx, nirs[s], &data[s], mem_ctx);
       if (!sh) {
          fprintf(stderr, "%s: pco_trans_nir failed\n", s == MESA_SHADER_VERTEX ? vs_path : fs_path);
          return 1;
       }
-      pco_process_ir(ctx, sh);
       pco_encode_ir(ctx, sh);
 
       char *text = NULL;
@@ -816,13 +817,13 @@ usage:
       struct pvr_stats st = pco_get_pvr_stats(sh);
       const struct rogue_stats *r = &st.rogue;
       printf("%s %s code_size=%u igrps=%u main=%u bitwise=%u control=%u temps=%u vtxins=%u spills=%u scratch=%u loops=%u "
-             "smp=%u smp_pplod=%u smp_f16=%u smp_raw=%u smp_bias=%u smp_grad=%u smp_replace=%u itrsmp=%u itr=%u ld=%u wdf=%u shareds=%u\n",
+             "smp=%u smp_pplod=%u smp_f16=%u smp_raw=%u smp_bias=%u smp_grad=%u smp_replace=%u itrsmp=%u itr=%u ld=%u wdf=%u shareds=%u lits=%u\n",
              name,
              s == MESA_SHADER_VERTEX ? "vs" : "fs",
              r->code_size, r->inst_group_count, r->main_inst_group_count, r->bitwise_inst_group_count,
              r->control_inst_group_count, r->temp_count, r->vtxin_count, r->spill_count, r->scratch_size,
              r->loop_count, c.smp, c.smp_pplod, c.smp_f16, c.smp_raw, c.smp_bias, c.smp_grad, c.smp_replace, c.itrsmp,
-             c.itr, c.ld, c.wdf, data[s].common.shareds);
+             c.itr, c.ld, c.wdf, data[s].common.shareds, data[s].common.lit_count);
    }
    ralloc_free(mem_ctx);
    return 0;

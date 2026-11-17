@@ -25,6 +25,7 @@
 #include "pco.h"
 #include "pco_internal.h"
 #include "util/macros.h"
+#include "util/u_dynarray.h"
 #include "util/u_debug.h"
 
 #include <assert.h>
@@ -256,4 +257,103 @@ void pco_nir_analyze_ubo_ranges(nir_shader *nir, pco_data *data)
       }
       common->ubo_ranges[j] = r;
    }
+}
+
+struct lit_use {
+   uint32_t val;
+   unsigned uses;
+};
+
+static int lit_use_cmp(const void *a, const void *b)
+{
+   const struct lit_use *l = a, *r = b;
+
+   if (l->uses != r->uses)
+      return l->uses < r->uses ? 1 : -1;
+
+   return l->val < r->val ? -1 : l->val > r->val;
+}
+
+/**
+ * \brief Picks the 32-bit literals of a vertex or fragment shader that go to shared registers.
+ *
+ * XCLIPSE: a literal without a hardware constant register (pco_const_imms.c) is a whole `bbyp0bm_imm32` group;
+ * read from a shared register it is an ALU source (pco_opt.c, sharedsrc). The most used PCO_LIT_MAX distinct values
+ * go to common.lit_vals; the driver gives them registers (pco_fit_lits) and the descriptor PDS program loads them.
+ * Only the driver's pipeline path calls this: internal shaders have no descriptor program to load a pool.
+ *
+ * \param[in] nir NIR shader, at the end of the NIR pipeline.
+ * \param[in,out] data Shader data; common.lit_vals and lit_count are filled in.
+ */
+void pco_nir_analyze_lits(nir_shader *nir, pco_data *data)
+{
+   pco_common_data *common = &data->common;
+
+   common->lit_count = 0;
+
+   if (PCO_DEBUG(NO_LITSHARED) || (nir->info.stage != MESA_SHADER_FRAGMENT && nir->info.stage != MESA_SHADER_VERTEX))
+      return;
+
+   struct util_dynarray lits;
+   util_dynarray_init(&lits, NULL);
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_load_const)
+               continue;
+
+            nir_load_const_instr *lc = nir_instr_as_load_const(instr);
+            if (lc->def.bit_size != 32)
+               continue;
+
+            /* Only float ALU sources can read a shared register directly; other readers (intrinsics, texture ops) would
+             * get a mbyp copy, which is no better than the immediate group. */
+            unsigned uses = 0;
+            nir_foreach_use (use, &lc->def) {
+               if (nir_src_is_if(use) || nir_src_use_instr(use)->type != nir_instr_type_alu)
+                  continue;
+
+               /* Only float operands: the integer ALU ops (imadd, logical, shifts) have no shared-register slot in
+                * pco_opt (sharedsrc), so an integer literal would be a mbyp group instead of an imm32 group. */
+               const nir_alu_instr *alu = nir_instr_as_alu(nir_src_use_instr(use));
+               const unsigned idx = (const nir_alu_src *)use - alu->src;
+               if (nir_alu_type_get_base_type(nir_op_infos[alu->op].input_types[idx]) == nir_type_float) {
+                  uses++;
+               }
+            }
+            if (!uses)
+               continue;
+
+            for (unsigned c = 0; c < lc->def.num_components; ++c) {
+               uint32_t val = lc->value[c].u32;
+               if (pco_has_const_reg(val))
+                  continue;
+
+               struct lit_use *found = NULL;
+               util_dynarray_foreach (&lits, struct lit_use, l) {
+                  if (l->val == val) {
+                     found = l;
+                     break;
+                  }
+               }
+
+               if (found)
+                  found->uses += uses;
+               else
+                  util_dynarray_append_typed(&lits, struct lit_use, ((struct lit_use){ .val = val, .uses = uses }));
+            }
+         }
+      }
+   }
+
+   unsigned n = util_dynarray_num_elements(&lits, struct lit_use);
+   if (n)
+      qsort(lits.data, n, sizeof(struct lit_use), lit_use_cmp);
+
+   common->lit_count = MIN2(n, PCO_LIT_MAX);
+   for (unsigned u = 0; u < common->lit_count; ++u)
+      common->lit_vals[u] = util_dynarray_element(&lits, struct lit_use, u)->val;
+
+   util_dynarray_fini(&lits);
 }

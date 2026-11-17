@@ -212,3 +212,9 @@ bool pco_const_imms(pco_shader *shader)
 
    return progress;
 }
+
+/** Whether a 32-bit value has a hardware constant register (and so needs no literal pool slot). */
+bool pco_has_const_reg(uint32_t imm)
+{
+   return constreg_lookup(imm) != NULL;
+}
