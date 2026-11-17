@@ -86,6 +86,7 @@ enum pco_debug {
    /* Bits 22-27 are used by other lanes (ubrest, sopblend, ...). */
    PCO_DEBUG_NO_SCRTREE = BITFIELD64_BIT(28),
    PCO_DEBUG_NO_LITSHARED = BITFIELD64_BIT(25),
+   PCO_DEBUG_NO_FETCHCOORD = BITFIELD64_BIT(26),
 };
 
 extern uint64_t pco_debug;

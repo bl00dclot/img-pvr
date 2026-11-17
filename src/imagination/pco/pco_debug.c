@@ -57,6 +57,7 @@ static const struct debug_named_value pco_debug_options[] = {
    { "no_sharedsrc", PCO_DEBUG_NO_SHAREDSRC, "XCLIPSE: shared-register reads stay mbyp copies (no direct ALU sources, no flag test into p0) (A/B)." },
    { "no_scrtree", PCO_DEBUG_NO_SCRTREE, "XCLIPSE: small indirectly indexed temp arrays go to scratch memory, not to if/else trees (A/B)." },
    { "no_litshared", PCO_DEBUG_NO_LITSHARED, "XCLIPSE: float and integer literals stay `bbyp0bm_imm32` groups (no literal pool in shared registers) (A/B)." },
+   { "no_fetchcoord", PCO_DEBUG_NO_FETCHCOORD, "XCLIPSE: texelFetch coordinates lowered as before (A/B)." },
    DEBUG_NAMED_VALUE_END,
 };
 

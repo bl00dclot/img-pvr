@@ -174,7 +174,14 @@ static inline bool pco_opt_lower_mods(pco_shader *shader,
       pco_builder b =
          pco_builder_create(mod->parent_func, pco_cursor_before_instr(mod));
 
-      if (mod->src[0].flr)
+      /* XCLIPSE: floor(special register), what texelFetch of gl_FragCoord compiles to (x_p, y_p): a special register
+       * cannot be read through fadd's S0 (ref_src_map_valid: S1, S2, S4 only), so the fadd.flr cost a `movs1` copy
+       * group per axis; fmad's third source is S2 and has the flr modifier: 0 * 0 + floor(sr) is one group
+       * (alu/probe t6fp, lanes/alufloor.md). */
+      if (mod->src[0].flr && !PCO_DEBUG(NO_FETCHCOORD) && pco_ref_is_reg(mod->src[0]) &&
+          pco_ref_get_reg_class(mod->src[0]) == PCO_REG_CLASS_SPEC && !mod->src[0].abs && !mod->src[0].neg)
+         pco_fmad(&b, mod->dest[0], pco_zero, pco_zero, mod->src[0]);
+      else if (mod->src[0].flr)
          pco_fadd(&b, mod->dest[0], mod->src[0], pco_nzero);
       else
          pco_mbyp(&b, mod->dest[0], mod->src[0]);
