@@ -483,11 +483,15 @@ static void spill(unsigned spill_index, pco_func *func, pco_ra_ctx *ctx)
    pco_index(func->parent_shader, false);
 }
 
-/* XCLIPSE: channel u of an allocated vector reference (a temp register range). */
+/* XCLIPSE: channel u of an allocated vector reference. Sources may also be other hardware registers
+ * (a forwarded vertex input) or constants. */
 static pco_ref reg_chan(pco_ref ref, unsigned u)
 {
-   assert(pco_ref_is_reg(ref) && pco_ref_get_reg_class(ref) == PCO_REG_CLASS_TEMP);
-   return pco_ref_hwreg(ref.val + u, PCO_REG_CLASS_TEMP);
+   if (pco_ref_is_reg(ref))
+      return pco_ref_hwreg(ref.val + u, pco_ref_get_reg_class(ref));
+
+   assert(u == 0 || pco_ref_get_chans(ref) == 1);
+   return ref;
 }
 
 static void add_copy(struct util_dynarray *copies, pco_ref dest, pco_ref src, unsigned *hi, unsigned *lo)

@@ -250,7 +250,9 @@ static void analyse(struct ctx *c, struct fn *fn)
             if (!it || !acc || glsl_get_vector_elements(cast->type) != it->comps)
                fn->bad = true;
             else
-               it->acc |= acc;
+               /* SPIR-V does not say inout from out: a written parameter that is not the return slot may
+                * be partly written (a component, or only on some paths), so it is copied in as well. */
+               it->acc |= acc | ((acc & ACC_W) && !fn->f->params[pidx].is_return ? ACC_R : 0);
          }
       }
    }
@@ -278,6 +280,11 @@ static void decide(struct ctx *c, struct fn *fn)
             it->acc |= callee->items[i].acc;
       }
    }
+   /* A global that is written may be written only on some paths or in part: copy it in too (trim_copy_in
+    * drops that when the body provably overwrites it first). */
+   for (unsigned i = 0; i < fn->n_items; i++)
+      if (fn->items[i].var && (fn->items[i].acc & ACC_W))
+         fn->items[i].acc |= ACC_R;
    fn->size = fn->own;
    if (fn->callees.size) util_dynarray_foreach (&fn->callees, struct fn *, pc) {
       struct fn *callee = *pc;
@@ -464,7 +471,7 @@ void pco_nir_inline_functions(nir_shader *nir)
 {
    struct ctx c = { .min_size = 100 };
    const char *env = getenv("PCO_CALLS_MIN");
-   if (env)
+   if (env && *env)
       c.min_size = atoi(env);
 
    if (PCO_DEBUG(NO_CALLS)) {
