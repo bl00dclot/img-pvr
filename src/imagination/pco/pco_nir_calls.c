@@ -553,3 +553,75 @@ void pco_nir_inline_functions(nir_shader *nir)
    }
    ralloc_free(mem);
 }
+
+/**
+ * Inline every call_pco back (the callee bodies are already lowered like their callers) and drop the
+ * callees. Used when register allocation of the shader with calls fails.
+ */
+void pco_nir_uncall(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+{
+   bool again = true;
+   while (again) {
+      again = false;
+      nir_foreach_function_impl (impl, nir) {
+         nir_foreach_block_safe (block, impl) {
+            nir_foreach_instr_safe (instr, block) {
+               if (instr->type != nir_instr_type_intrinsic ||
+                   nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_call_pco)
+                  continue;
+
+               nir_intrinsic_instr *call = nir_instr_as_intrinsic(instr);
+               unsigned id = nir_intrinsic_base(call);
+               nir_function *callee = NULL;
+               nir_foreach_function (f, nir)
+                  if (f->num_params == 1 && f->params[0].driver_attributes == id)
+                     callee = f;
+               assert(callee && callee->impl);
+
+               nir_builder b = nir_builder_at(nir_before_instr(instr));
+               nir_def *arg = call->src[0].ssa;
+               nir_def *ret = nir_inline_function_impl(&b, callee->impl, &arg, NULL);
+               nir_def_replace(&call->def, ret);
+               again = true;
+               goto next_impl;
+            }
+         }
+next_impl:;
+      }
+   }
+
+   /* The NIR is already out of SSA: register declarations belong to the start block. */
+   nir_foreach_function_impl (impl, nir) {
+      /* All declarations to the top of the start block, in program order (pco_trans_nir numbers them as
+       * it meets them, from 0). */
+      struct util_dynarray decls;
+      util_dynarray_init(&decls, NULL);
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_decl_reg)
+               util_dynarray_append(&decls, instr);
+         }
+      }
+      nir_cursor cur = nir_before_block(nir_start_block(impl));
+      if (decls.size) {
+         util_dynarray_foreach (&decls, nir_instr *, pi) {
+            nir_instr_remove(*pi);
+            nir_instr_insert(cur, *pi);
+            cur = nir_after_instr(*pi);
+         }
+      }
+      util_dynarray_fini(&decls);
+   }
+   nir_foreach_function_safe (f, nir)
+      if (!f->is_entrypoint)
+         exec_node_remove(&f->node);
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_index_ssa_defs(impl);
+      nir_progress(true, impl, nir_metadata_none);
+      nir_metadata_require(impl, nir_metadata_control_flow);
+   }
+   /* ponytail: no re-optimisation (the NIR is out of SSA, pco_nir_opt would not do); the fallback shader is a
+    * little looser than PCO_DEBUG=no_calls output. */
+}

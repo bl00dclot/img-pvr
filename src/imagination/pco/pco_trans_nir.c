@@ -4967,8 +4967,8 @@ static pco_block *trans_cf_nodes(trans_ctx *tctx,
  * \param[in] mem_ctx Ralloc memory allocation context.
  * \return The PCO shader.
  */
-pco_shader *
-pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
+static pco_shader *
+trans_nir_once(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
 {
    pco_shader *shader = pco_shader_create(ctx, nir, mem_ctx);
 
@@ -5016,4 +5016,29 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
       pco_print_shader(shader, stdout, "before passes");
 
    return shader;
+}
+
+/**
+ * XCLIPSE: a shader with subroutines is compiled once as a trial; if register allocation would spill
+ * (spilling is not implemented across calls), the NIR is inlined again and translated without calls,
+ * the same as PCO_DEBUG=no_calls. Every caller (driver, pco_stats, usc) goes through here.
+ */
+pco_shader *
+pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
+{
+   pco_shader *shader = trans_nir_once(ctx, nir, data, mem_ctx);
+   if (list_length(&shader->funcs) <= 1)
+      return shader;
+
+   void *trial_mem = ralloc_context(NULL);
+   pco_shader *trial = trans_nir_once(ctx, nir, data, trial_mem);
+   pco_process_ir(ctx, trial);
+   bool failed = trial->ra_calls_failed;
+   ralloc_free(trial_mem);
+   if (!failed)
+      return shader;
+
+   ralloc_free(shader);
+   pco_nir_uncall(ctx, nir, data);
+   return trans_nir_once(ctx, nir, data, mem_ctx);
 }

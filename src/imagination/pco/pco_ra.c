@@ -900,6 +900,16 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
 
    bool allocated = ra_allocate(ra_graph);
    bool force_spill = PCO_DEBUG(RA_FORCE_SPILL);
+
+   /* XCLIPSE: the spill code assumes one function and temps from r0 (calls clobber r0..): when a
+    * shader with subroutines would have to spill, give up; pco_trans_nir recompiles it inlined. */
+   if (list_length(&func->parent_shader->funcs) > 1 &&
+       (PCO_DEBUG(RA_CALLS_FAIL) || (!allocated && ctx->state != PCO_RA_CTX_STATE_OPTIMAL))) {
+      func->parent_shader->ra_calls_failed = true;
+      ctx->state = PCO_RA_CTX_STATE_DONE;
+      ralloc_free(ra_regs);
+      return false;
+   }
    if (ctx->state == PCO_RA_CTX_STATE_OPTIMAL && !allocated && !force_spill) {
       ralloc_free(ra_regs);
       return false;
@@ -1363,6 +1373,8 @@ bool pco_ra(pco_shader *shader)
             ctx.state = PCO_RA_CTX_STATE_MAXIMUM;
          }
       }
+      if (shader->ra_calls_failed)
+         return progress;
       shader->data.common.temps = MAX2(shader->data.common.temps, func->temps);
       shader->data.common.vtxins =
          MAX2(shader->data.common.vtxins, func->vtxins);

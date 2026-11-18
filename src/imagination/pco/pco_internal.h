@@ -89,6 +89,7 @@ enum pco_debug {
    PCO_DEBUG_NO_FETCHCOORD = BITFIELD64_BIT(26),
    PCO_DEBUG_NO_PREDCOAL = BITFIELD64_BIT(22),
    PCO_DEBUG_NO_CALLS = BITFIELD64_BIT(24),
+   PCO_DEBUG_RA_CALLS_FAIL = BITFIELD64_BIT(29),
 };
 
 extern uint64_t pco_debug;
@@ -412,6 +413,7 @@ typedef struct _pco_shader {
    bool is_internal; /** Whether this is an internal shader. */
    bool is_grouped; /** Whether the shader uses igrps. */
    bool is_legalized; /** Whether the shader has been legalized. */
+   bool ra_calls_failed; /** XCLIPSE: RA of a shader with subroutines would spill; pco_trans_nir recompiles without calls. */
 
    struct list_head funcs; /** List of functions. */
    unsigned next_func; /** Next function index. */
@@ -1855,6 +1857,7 @@ bool pco_nir_lower_barriers(nir_shader *shader, pco_data *data);
 void pco_nir_lower_clip_cull_vars(nir_shader *shader);
 bool pco_nir_lower_fs_intrinsics(nir_shader *shader, pco_fs_data *fs);
 bool pco_nir_opt_frag_coord_trunc(nir_shader *shader);
+void pco_nir_uncall(pco_ctx *ctx, nir_shader *nir, pco_data *data);
 bool pco_nir_lower_vs_intrinsics(nir_shader *shader);
 bool pco_nir_lower_images(nir_shader *shader, pco_data *data, pco_ctx *ctx);
 bool pco_nir_lower_interpolation(nir_shader *shader, pco_fs_data *fs);

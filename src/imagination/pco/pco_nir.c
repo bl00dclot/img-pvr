@@ -1294,3 +1294,4 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       nir_print_shader(nir, stdout);
    }
 }
+
