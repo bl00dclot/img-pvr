@@ -749,8 +749,15 @@ usage:
                           (BITFIELD_MASK(PVR_FS_META_COLOR_WRITE_ENABLE_LENGTH) << PVR_FS_META_COLOR_WRITE_ENABLE_OFFSET);
       }
       if (s == MESA_SHADER_VERTEX)
-         nir_foreach_shader_in_variable (var, nir)
+         nir_foreach_shader_in_variable (var, nir) {
+            /* PCO_STATS_NOATTR=<mask of attribute locations 0-15>: leave those undescribed (the vertex
+             * input state omits them), to test that the compiler does not crash on them. */
+            const char *noattr = getenv("PCO_STATS_NOATTR");
+            unsigned loc = var->data.location - VERT_ATTRIB_GENERIC0;
+            if (noattr && loc < 16 && (strtoul(noattr, NULL, 0) >> loc & 1))
+               continue;
             d->vs.attrib_formats[var->data.location] = attrib_format(var->type);
+         }
       init_descriptors(mem_ctx, d, nir, &layout);
 
       pco_lower_nir(ctx, nir, d);

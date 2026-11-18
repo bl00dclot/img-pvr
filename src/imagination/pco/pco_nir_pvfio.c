@@ -993,9 +993,20 @@ static bool lower_pvi(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
    assert(nir_src_as_uint(*offset) == 0);
 
    nir_def *attrib = state->attribs[location - VERT_ATTRIB_GENERIC0];
-   assert(attrib);
 
    b->cursor = nir_before_instr(&intr->instr);
+
+   /* XCLIPSE: the shader reads an input the vertex input state does not
+    * describe (invalid usage, VUID-VkGraphicsPipelineCreateInfo-Input-07904
+    * family). This dereferenced NULL and crashed the app; the value is
+    * undefined, so give it zero.
+    */
+   if (!attrib) {
+      nir_def_rewrite_uses(&intr->def, nir_imm_zero(b, num_comps, 32));
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
+
    attrib = nir_channels(b, attrib, BITFIELD_RANGE(start_comp, num_comps));
    nir_def_rewrite_uses(&intr->def, attrib);
    nir_instr_remove(&intr->instr);
