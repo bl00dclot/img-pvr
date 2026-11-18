@@ -19,6 +19,9 @@
 
 #include <stdio.h>
 
+/** Longest indirectly indexed temp array kept in registers (see no_scrtree). */
+#define PCO_SCRATCH_TREE_MAX_LEN 16
+
 /* TODO: Spill only if needed rather than requiring on a threshold. */
 /** Shared memory spill threshold (0.0f-1.0f). */
 #define PCO_SHMEM_THRESHOLD (0.75f)
@@ -686,6 +689,19 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
 
    if (!internal) {
+      /* XCLIPSE: an indirectly indexed array that stays in scratch costs a
+       * write-through DMA store and a load (and a wdf) per access, and the
+       * 96-temp vertex shaders have too few instances in flight to hide it.
+       * Measured on the port's frame model (T5, 680 MHz): 366.8 -> 225.0 ms
+       * per frame. Short arrays become if/else trees over registers instead.
+       */
+      if (!PCO_DEBUG(NO_SCRTREE))
+         NIR_PASS(_,
+                  nir,
+                  nir_lower_indirect_derefs_to_if_else_trees,
+                  nir_var_function_temp,
+                  PCO_SCRATCH_TREE_MAX_LEN);
+
       /* TODO: test with different size_threshold values. */
       NIR_PASS(_,
                nir,

@@ -55,6 +55,7 @@ static const struct debug_named_value pco_debug_options[] = {
    { "no_dynoff_skip", PCO_DEBUG_NO_DYNOFF_SKIP, "XCLIPSE: add the dynamic offset to every buffer read address, also for buffers that are not dynamic (A/B)." },
    { "no_ubranch", PCO_DEBUG_NO_UBRANCH, "XCLIPSE: predicate uniform ifs too (no real branch for uniform conditions)." },
    { "no_sharedsrc", PCO_DEBUG_NO_SHAREDSRC, "XCLIPSE: shared-register reads stay mbyp copies (no direct ALU sources, no flag test into p0) (A/B)." },
+   { "no_scrtree", PCO_DEBUG_NO_SCRTREE, "XCLIPSE: small indirectly indexed temp arrays go to scratch memory, not to if/else trees (A/B)." },
    DEBUG_NAMED_VALUE_END,
 };
 
