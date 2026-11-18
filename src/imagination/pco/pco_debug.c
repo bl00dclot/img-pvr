@@ -63,6 +63,7 @@ static const struct debug_named_value pco_debug_options[] = {
    { "no_calls", PCO_DEBUG_NO_CALLS, "XCLIPSE: inline every function (no subroutine calls) (A/B)." },
    { "no_selbound", PCO_DEBUG_NO_SELBOUND, "XCLIPSE: if/else trees over indirectly indexed temp arrays cover every element, not only those the index can reach (A/B)." },
    { "no_lazytobj", PCO_DEBUG_NO_LAZYTOBJ, "XCLIPSE: driver flag, read with the PCO flags: insert the transparent object at a fragment-to-fragment barrier at once (A/B)." },
+   { "no_ubrplain", PCO_DEBUG_NO_UBRPLAIN, "XCLIPSE: uniform ifs whose bodies cannot be predicated keep the cndst/br.allinst/cndend sequence (A/B)." },
    DEBUG_NAMED_VALUE_END,
 };
 

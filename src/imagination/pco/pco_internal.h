@@ -91,6 +91,7 @@ enum pco_debug {
    PCO_DEBUG_NO_SCRTREE = BITFIELD64_BIT(28),
    PCO_DEBUG_RA_CALLS_FAIL = BITFIELD64_BIT(29),
    PCO_DEBUG_NO_SELBOUND = BITFIELD64_BIT(30),
+   PCO_DEBUG_NO_UBRPLAIN = BITFIELD64_BIT(32),
    PCO_DEBUG_NO_LAZYTOBJ = BITFIELD64_BIT(31),
 };
 
@@ -334,6 +335,7 @@ typedef struct _pco_if {
    pco_func *parent_func; /** Parent function. */
    pco_ref cond; /** If condition. */
    bool pred_exec; /** Whether this if construct uses predicated execution. */
+   bool plain; /** XCLIPSE: uniform if with unpredicated bodies behind one predicated branch (no emc/pe). */
    bool uniform_cond; /** XCLIPSE: condition is uniform across invocations (NIR divergence). */
    struct list_head prologue; /** List of pco_cf_nodes for if prologue. */
    struct list_head then_body; /** List of pco_cf_nodes for if body. */

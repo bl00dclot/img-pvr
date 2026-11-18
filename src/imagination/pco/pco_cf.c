@@ -194,6 +194,81 @@ lower_if_pred_exec(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
    }
 }
 
+/* XCLIPSE: t5fix: a uniform if whose bodies cannot be predicated (nested ifs, smp, ditr, wdf, discard, loads: the
+ * can_pred_exec cases above) skips the emc/pe sequence (flag test, cndst, br.allinst, cndend: 4 groups when skipped,
+ * lanes/gapscan.md) for `tstz p0; if(p0) br else-or-end`, bodies unpredicated; with an else body the then-body ends
+ * in a plain br over it. Every active instance takes the same side, so the mask never has to change. Only when the
+ * whole path to the if is plain too: not in a loop (break/continue count emc nestings), not in a subroutine (called
+ * from masked code), no parent that masks instances; and no break/continue/call/vote/loop in the bodies.
+ * PCO_DEBUG=no_ubrplain (bit 32) restores the cndst form. */
+static bool plain_body_ok(struct list_head *body)
+{
+   list_for_each_entry (pco_cf_node, node, body, link) {
+      switch (node->type) {
+      case PCO_CF_NODE_TYPE_BLOCK: {
+         pco_block *block = pco_cf_node_as_block(node);
+         pco_foreach_instr_in_block (instr, block) {
+            if (instr->op == PCO_OP_BREAK || instr->op == PCO_OP_CONTINUE ||
+                instr->op == PCO_OP_CALL || instr->op == PCO_OP_VOTE)
+               return false;
+         }
+         break;
+      }
+
+      case PCO_CF_NODE_TYPE_IF: {
+         pco_if *pif = pco_cf_node_as_if(node);
+         if (!plain_body_ok(&pif->then_body) || !plain_body_ok(&pif->else_body))
+            return false;
+         break;
+      }
+
+      default:
+         return false;
+      }
+   }
+
+   return true;
+}
+
+static inline bool can_plain(pco_if *pif, pco_func *func, struct util_dynarray *pif_stack,
+                             struct util_dynarray *loop_stack)
+{
+   if (!pif->uniform_cond || PCO_DEBUG(NO_UBRPLAIN) || PCO_DEBUG(NO_PRED_CF) || PCO_DEBUG(NO_UBRANCH) ||
+       func->type != PCO_FUNC_TYPE_ENTRYPOINT || list_is_empty(&pif->then_body) ||
+       util_dynarray_num_elements(loop_stack, pco_loop *) != 0)
+      return false;
+
+   for (unsigned i = 0; i < util_dynarray_num_elements(pif_stack, pco_if *); i++) {
+      pco_if *parent = *util_dynarray_element(pif_stack, pco_if *, i);
+      if (!parent->plain)
+         return false;
+   }
+
+   return plain_body_ok(&pif->then_body) && plain_body_ok(&pif->else_body);
+}
+
+static inline void lower_if_plain(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
+{
+   pco_block *prologue = cf_section_create(func, &pif->cf_node, &pif->prologue, PCO_CF_NODE_FLAG_PROLOGUE);
+   pco_block *interlogue = has_else ? cf_section_create(func, &pif->cf_node, &pif->interlogue,
+                                                        PCO_CF_NODE_FLAG_INTERLOGUE)
+                                    : NULL;
+   pco_block *epilogue = cf_section_create(func, &pif->cf_node, &pif->epilogue, PCO_CF_NODE_FLAG_EPILOGUE);
+
+   pco_builder b = pco_builder_create(func, pco_cursor_after_block(prologue));
+
+   /* p0 = cond is zero; the then-body is skipped when p0 says so (inverted for an else-only if). */
+   pco_tstz(&b, pco_ref_null(), pco_ref_pred(PCO_PRED_P0), pif->cond, .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+   pco_br(&b, has_else ? pco_cf_node_head(&pif->else_body) : &epilogue->cf_node,
+          .exec_cnd = invert_cond ? PCO_EXEC_CND_E1_Z0 : PCO_EXEC_CND_E1_Z1,
+          .branch_cnd = PCO_BRANCH_CND_EXEC_COND);
+
+   if (has_else) {
+      b.cursor = pco_cursor_after_block(interlogue);
+      pco_br(&b, &epilogue->cf_node);
+   }
+}
+
 static inline void
 lower_if_cond_exec(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
 {
@@ -291,6 +366,8 @@ static inline void lower_if(pco_if *pif, pco_func *func)
 
    if (pif->pred_exec)
       lower_if_pred_exec(pif, func, has_else, invert_cond);
+   else if (pif->plain)
+      lower_if_plain(pif, func, has_else, invert_cond);
    else
       lower_if_cond_exec(pif, func, has_else, invert_cond);
 
@@ -441,7 +518,7 @@ static inline bool pco_lower_cf(pco_func *func)
             ASSERTED pco_if *last_pif = util_dynarray_pop(&pif_stack, pco_if *);
             assert(pif == last_pif);
 
-            if (!pif->pred_exec)
+            if (!pif->pred_exec && !pif->plain)
                --loop_nestings;
 
             break;
@@ -468,9 +545,10 @@ static inline bool pco_lower_cf(pco_func *func)
       case PCO_CF_NODE_TYPE_IF: {
          pco_if *pif = pco_cf_node_as_if(cf_node);
          pif->pred_exec = can_pred_exec(pif);
+         pif->plain = !pif->pred_exec && can_plain(pif, func, &pif_stack, &loop_stack);
          util_dynarray_append(&pif_stack, pif);
 
-         if (!pif->pred_exec)
+         if (!pif->pred_exec && !pif->plain)
             ++loop_nestings;
 
          lower_if(pif, func);
