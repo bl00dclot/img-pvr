@@ -215,8 +215,38 @@ struct pvr_cmd_arena_so_block {
    struct pvr_suballoc_bo so[PVR_CMD_ARENA_SO_PER_BLOCK];
 };
 
-static void pvr_cmd_arena_reset(struct pvr_cmd_buffer *cmd_buffer)
+/* XCLIPSE: chunks are kept (up to PVR_CMD_ARENA_KEEP_BYTES per arena) across
+ * a command buffer reset: the device suballocator caches only one block, so
+ * re-recording a big command buffer every frame otherwise allocated, mapped
+ * and freed device blocks (ioctl + mmap) each time. A reset command buffer
+ * is not pending, so the GPU is done with its chunks.
+ */
+#define PVR_CMD_ARENA_KEEP_BYTES (256U * 1024U)
+
+static void pvr_cmd_arena_reset(struct pvr_cmd_buffer *cmd_buffer, bool keep)
 {
+   for (unsigned i = 0; i < ARRAY_SIZE(cmd_buffer->arena); i++) {
+      __typeof__(cmd_buffer->arena[0]) *a = &cmd_buffer->arena[i];
+
+      list_for_each_entry_safe (struct pvr_suballoc_bo, c, &a->used_chunks, link) {
+         list_del(&c->link);
+         list_add(&c->link, &a->free_chunks);
+         a->free_bytes += c->size;
+      }
+
+      list_for_each_entry_safe (struct pvr_suballoc_bo, c, &a->free_chunks, link) {
+         if (keep && a->free_bytes <= PVR_CMD_ARENA_KEEP_BYTES)
+            break;
+         list_del(&c->link);
+         a->free_bytes -= c->size;
+         pvr_bo_suballoc_free(c);
+      }
+
+      a->chunk = NULL;
+      a->used = 0;
+      a->next_size = 0;
+   }
+
    list_for_each_entry_safe (struct pvr_cmd_arena_so_block,
                              block,
                              &cmd_buffer->arena_so_blocks,
@@ -226,7 +256,6 @@ static void pvr_cmd_arena_reset(struct pvr_cmd_buffer *cmd_buffer)
    }
    cmd_buffer->arena_so_cur = NULL;
    cmd_buffer->arena_so_used = 0;
-   memset(cmd_buffer->arena, 0, sizeof(cmd_buffer->arena));
 }
 
 static VkResult pvr_cmd_arena_alloc(struct pvr_cmd_buffer *cmd_buffer,
@@ -264,11 +293,26 @@ static VkResult pvr_cmd_arena_alloc(struct pvr_cmd_buffer *cmd_buffer,
 
       /* Worst case alignment padding is align - cache_line_size. */
       chunk_size = MAX2(chunk_size, size + align);
-      result = pvr_bo_suballoc(allocator, chunk_size, align, false, &chunk);
-      if (result != VK_SUCCESS)
-         return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+      chunk = NULL;
+      list_for_each_entry (struct pvr_suballoc_bo,
+                           c,
+                           &cmd_buffer->arena[which].free_chunks,
+                           link) {
+         if (c->size >= chunk_size) {
+            chunk = c;
+            cmd_buffer->arena[which].free_bytes -= c->size;
+            list_del(&c->link);
+            break;
+         }
+      }
 
-      list_add(&chunk->link, &cmd_buffer->bo_list);
+      if (!chunk) {
+         result = pvr_bo_suballoc(allocator, chunk_size, align, false, &chunk);
+         if (result != VK_SUCCESS)
+            return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+      }
+
+      list_add(&chunk->link, &cmd_buffer->arena[which].used_chunks);
       cmd_buffer->arena[which].chunk = chunk;
       cmd_buffer->arena[which].next_size =
          MIN2(chunk_size * 2U, PVR_CMD_ARENA_MAX_CHUNK);
@@ -309,7 +353,8 @@ static VkResult pvr_cmd_arena_alloc(struct pvr_cmd_buffer *cmd_buffer,
    return VK_SUCCESS;
 }
 
-static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
+static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer,
+                                          bool keep_arena)
 {
    vk_free(&cmd_buffer->vk.pool->alloc,
            cmd_buffer->state.gfx_desc_state.push_set);
@@ -330,7 +375,7 @@ static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
       pvr_bo_suballoc_free(suballoc_bo);
    }
 
-   pvr_cmd_arena_reset(cmd_buffer);
+   pvr_cmd_arena_reset(cmd_buffer, keep_arena);
 
    /* At the end of any graphics job, all of these get moved elsewhere */
    assert(list_is_empty(&cmd_buffer->deferred_clears));
@@ -349,7 +394,8 @@ static void pvr_cmd_buffer_reset(struct vk_command_buffer *vk_cmd_buffer,
    /* FIXME: For now we always free all resources as if
     * VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT was set.
     */
-   pvr_cmd_buffer_free_resources(cmd_buffer);
+   pvr_cmd_buffer_free_resources(
+      cmd_buffer, !(flags & VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
 
    vk_command_buffer_reset(&cmd_buffer->vk);
 
@@ -367,7 +413,7 @@ static void pvr_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
    /* Cleanup command buffer tracing */
    pvr_cmd_buffer_utrace_fini(cmd_buffer);
 
-   pvr_cmd_buffer_free_resources(cmd_buffer);
+   pvr_cmd_buffer_free_resources(cmd_buffer, false);
    vk_command_buffer_finish(&cmd_buffer->vk);
    vk_free(&cmd_buffer->vk.pool->alloc, cmd_buffer);
 }
@@ -412,6 +458,10 @@ static VkResult pvr_cmd_buffer_create(struct pvr_device *device,
    list_inithead(&cmd_buffer->sub_cmds);
    list_inithead(&cmd_buffer->bo_list);
    list_inithead(&cmd_buffer->arena_so_blocks);
+   for (unsigned i = 0; i < ARRAY_SIZE(cmd_buffer->arena); i++) {
+      list_inithead(&cmd_buffer->arena[i].used_chunks);
+      list_inithead(&cmd_buffer->arena[i].free_chunks);
+   }
 
    *pCommandBuffer = pvr_cmd_buffer_to_handle(cmd_buffer);
 

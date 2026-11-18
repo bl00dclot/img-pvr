@@ -616,13 +616,16 @@ struct pvr_cmd_buffer {
 
    /* XCLIPSE: per-command-buffer bump arenas for the per-draw uploads (push
     * constants, PDS data, PPP state). A chunk is one device suballocation
-    * (kept on bo_list); allocations inside it need no lock and no malloc.
+    * (on used_chunks, recycled on reset); allocations inside it need no lock and no malloc.
     * Command buffers are externally synchronized, so none is needed here.
     */
    struct {
       struct pvr_suballoc_bo *chunk;
       uint32_t used;
       uint32_t next_size;
+      struct list_head used_chunks; /* chunks of this recording */
+      struct list_head free_chunks; /* kept across reset for reuse */
+      uint32_t free_bytes;
    } arena[2];
 
    /* Blocks of pvr_suballoc_bo structs handed out by the arenas. */
