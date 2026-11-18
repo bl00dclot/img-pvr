@@ -29,6 +29,7 @@
  * This file implements VkQueue, VkFence, and VkSemaphore
  */
 
+#include "pvr_debug.h"
 #include "pvr_queue.h"
 
 #include <assert.h>
@@ -1058,9 +1059,30 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
    struct pvr_device *device = driver_queue->device;
    VkResult result;
 
-   result = pvr_clear_last_submits_syncs(driver_queue);
-   if (result != VK_SUCCESS)
-      return result;
+   if (PVR_IS_DEBUG_SET(NODRAIN)) {
+      /* XCLIPSE: the drain below makes submit N+1 block the application
+       * until all GPU work of submit N is done, so TA(N+1) never overlaps
+       * 3D(N). The waits it covers are already GPU-side (kicks take the
+       * syncs as in-fences, barriers and signals merge
+       * last_job_signal_sync), so skip the CPU wait. next_job_wait_sync only
+       * ordered the jobs of the previous submit and was already passed to
+       * their kicks; drop it as the drain did (closing a sync_file fd does
+       * not cancel its fence, same as pvr_update_job_syncs). Keep
+       * last_job_signal_sync: later barriers and signals still order after
+       * it. It is replaced per job type and freed at queue destroy, so it
+       * does not grow.
+       */
+      for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {
+         if (driver_queue->next_job_wait_sync[i]) {
+            vk_sync_destroy(&device->vk, driver_queue->next_job_wait_sync[i]);
+            driver_queue->next_job_wait_sync[i] = NULL;
+         }
+      }
+   } else {
+      result = pvr_clear_last_submits_syncs(driver_queue);
+      if (result != VK_SUCCESS)
+         return result;
+   }
 
    if (submit->wait_count) {
       result = pvr_process_queue_waits(driver_queue,
