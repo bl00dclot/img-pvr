@@ -195,6 +195,120 @@ static void pvr_cmd_buffer_free_sub_cmds(struct pvr_cmd_buffer *cmd_buffer)
    }
 }
 
+/* XCLIPSE: per-command-buffer bump arenas for the per-draw uploads. Before,
+ * every push-constant, PDS-data and PPP-state upload took a pvr_suballoc_bo
+ * from the device suballocator: a malloc, a mutex pair, two ref-count updates
+ * and a list insertion per upload, and the same again on reset. Now the
+ * command buffer takes a chunk from the device suballocator (one lock per
+ * chunk) and bumps inside it; the pvr_suballoc_bo handles come from blocks
+ * that are freed with the command buffer. Chunks live on bo_list and are
+ * freed like any other command buffer allocation.
+ */
+#define PVR_CMD_ARENA_GENERAL 0
+#define PVR_CMD_ARENA_PDS 1
+#define PVR_CMD_ARENA_FIRST_CHUNK 4096U
+#define PVR_CMD_ARENA_MAX_CHUNK (64U * 1024U)
+#define PVR_CMD_ARENA_SO_PER_BLOCK 64U
+
+struct pvr_cmd_arena_so_block {
+   struct list_head link;
+   struct pvr_suballoc_bo so[PVR_CMD_ARENA_SO_PER_BLOCK];
+};
+
+static void pvr_cmd_arena_reset(struct pvr_cmd_buffer *cmd_buffer)
+{
+   list_for_each_entry_safe (struct pvr_cmd_arena_so_block,
+                             block,
+                             &cmd_buffer->arena_so_blocks,
+                             link) {
+      list_del(&block->link);
+      vk_free(&cmd_buffer->vk.pool->alloc, block);
+   }
+   cmd_buffer->arena_so_cur = NULL;
+   cmd_buffer->arena_so_used = 0;
+   memset(cmd_buffer->arena, 0, sizeof(cmd_buffer->arena));
+}
+
+static VkResult pvr_cmd_arena_alloc(struct pvr_cmd_buffer *cmd_buffer,
+                                    unsigned which,
+                                    uint32_t size,
+                                    uint32_t align,
+                                    bool zero,
+                                    struct pvr_suballoc_bo **const pvr_bo_out)
+{
+   struct pvr_device *const device = cmd_buffer->device;
+   const uint32_t cache_line_size =
+      pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
+   struct pvr_suballoc_bo *chunk = cmd_buffer->arena[which].chunk;
+   struct pvr_suballoc_bo *so;
+   uint32_t offset = 0;
+   VkResult result;
+
+   align = MAX2(align, cache_line_size);
+   assert(util_is_power_of_two_nonzero(align));
+   size = ALIGN_POT(size, align);
+
+   if (chunk) {
+      /* Align the device address; the chunk itself is cache line aligned. */
+      offset = ALIGN_POT(chunk->dev_addr.addr + cmd_buffer->arena[which].used,
+                         align) -
+               chunk->dev_addr.addr;
+   }
+
+   if (!chunk || offset + size > chunk->size) {
+      struct pvr_suballocator *allocator =
+         which == PVR_CMD_ARENA_GENERAL ? &device->suballoc_general
+                                        : &device->suballoc_pds;
+      uint32_t chunk_size = MAX2(cmd_buffer->arena[which].next_size,
+                                 PVR_CMD_ARENA_FIRST_CHUNK);
+
+      /* Worst case alignment padding is align - cache_line_size. */
+      chunk_size = MAX2(chunk_size, size + align);
+      result = pvr_bo_suballoc(allocator, chunk_size, align, false, &chunk);
+      if (result != VK_SUCCESS)
+         return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+
+      list_add(&chunk->link, &cmd_buffer->bo_list);
+      cmd_buffer->arena[which].chunk = chunk;
+      cmd_buffer->arena[which].next_size =
+         MIN2(chunk_size * 2U, PVR_CMD_ARENA_MAX_CHUNK);
+      offset = ALIGN_POT(chunk->dev_addr.addr, align) - chunk->dev_addr.addr;
+   }
+
+   if (!cmd_buffer->arena_so_cur ||
+       cmd_buffer->arena_so_used == PVR_CMD_ARENA_SO_PER_BLOCK) {
+      struct pvr_cmd_arena_so_block *block =
+         vk_alloc(&cmd_buffer->vk.pool->alloc,
+                  sizeof(*block),
+                  8,
+                  VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+      if (!block)
+         return pvr_cmd_buffer_set_error_unwarned(
+            cmd_buffer,
+            vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY));
+      list_add(&block->link, &cmd_buffer->arena_so_blocks);
+      cmd_buffer->arena_so_cur = block;
+      cmd_buffer->arena_so_used = 0;
+   }
+
+   so = &cmd_buffer->arena_so_cur->so[cmd_buffer->arena_so_used++];
+   *so = (struct pvr_suballoc_bo){
+      .allocator = chunk->allocator,
+      .bo = chunk->bo,
+      .dev_addr = PVR_DEV_ADDR_OFFSET(chunk->dev_addr, offset),
+      .offset = chunk->offset + offset,
+      .size = size,
+   };
+   cmd_buffer->arena[which].used = offset + size;
+
+   if (zero)
+      memset(pvr_bo_suballoc_get_map_addr(so), 0, size);
+
+   *pvr_bo_out = so;
+
+   return VK_SUCCESS;
+}
+
 static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
 {
    vk_free(&cmd_buffer->vk.pool->alloc,
@@ -215,6 +329,8 @@ static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
       list_del(&suballoc_bo->link);
       pvr_bo_suballoc_free(suballoc_bo);
    }
+
+   pvr_cmd_arena_reset(cmd_buffer);
 
    /* At the end of any graphics job, all of these get moved elsewhere */
    assert(list_is_empty(&cmd_buffer->deferred_clears));
@@ -295,6 +411,7 @@ static VkResult pvr_cmd_buffer_create(struct pvr_device *device,
    list_inithead(&cmd_buffer->deferred_clears);
    list_inithead(&cmd_buffer->sub_cmds);
    list_inithead(&cmd_buffer->bo_list);
+   list_inithead(&cmd_buffer->arena_so_blocks);
 
    *pCommandBuffer = pvr_cmd_buffer_to_handle(cmd_buffer);
 
@@ -464,22 +581,22 @@ pvr_arch_cmd_buffer_upload_general(struct pvr_cmd_buffer *const cmd_buffer,
                                    const size_t size,
                                    struct pvr_suballoc_bo **const pvr_bo_out)
 {
-   struct pvr_device *const device = cmd_buffer->device;
-   const uint32_t cache_line_size =
-      pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
    struct pvr_suballoc_bo *suballoc_bo;
    VkResult result;
 
-   result = pvr_gpu_upload(device,
-                           device->heaps.general_heap,
-                           data,
-                           size,
-                           cache_line_size,
-                           &suballoc_bo);
-   if (result != VK_SUCCESS)
-      return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+   assert(size > 0);
 
-   list_add(&suballoc_bo->link, &cmd_buffer->bo_list);
+   result = pvr_cmd_arena_alloc(cmd_buffer,
+                                PVR_CMD_ARENA_GENERAL,
+                                size,
+                                0,
+                                false,
+                                &suballoc_bo);
+   if (result != VK_SUCCESS)
+      return result;
+
+   if (data)
+      memcpy(pvr_bo_suballoc_get_map_addr(suballoc_bo), data, size);
 
    *pvr_bo_out = suballoc_bo;
 
@@ -524,22 +641,54 @@ pvr_arch_cmd_buffer_upload_pds(struct pvr_cmd_buffer *const cmd_buffer,
                                uint64_t min_alignment,
                                struct pvr_pds_upload *const pds_upload_out)
 {
-   struct pvr_device *const device = cmd_buffer->device;
+   /* Same layout as pvr_gpu_upload_pds(), from the command buffer arena. */
+   const struct pvr_device *const device = cmd_buffer->device;
+   const size_t data_size = PVR_DW_TO_BYTES(data_size_dwords);
+   const size_t code_size = PVR_DW_TO_BYTES(code_size_dwords);
+   const uint64_t data_aligned_size = ALIGN_POT(data_size, data_alignment);
+   const uint64_t code_aligned_size = ALIGN_POT(code_size, code_alignment);
+   const uint32_t code_offset = ALIGN_POT(data_aligned_size, code_alignment);
+   const uint64_t bo_alignment = MAX2(min_alignment, data_alignment);
+   const uint64_t bo_size =
+      code ? (code_offset + code_aligned_size) : data_aligned_size;
    VkResult result;
+   void *map;
 
-   result = pvr_gpu_upload_pds(device,
-                               data,
-                               data_size_dwords,
-                               data_alignment,
-                               code,
-                               code_size_dwords,
-                               code_alignment,
-                               min_alignment,
-                               pds_upload_out);
+   assert(code || data);
+   assert(!code || (code_size_dwords != 0 && code_alignment != 0));
+   assert(!data || (data_size_dwords != 0 && data_alignment != 0));
+
+   result = pvr_cmd_arena_alloc(cmd_buffer,
+                                PVR_CMD_ARENA_PDS,
+                                bo_size,
+                                bo_alignment,
+                                true,
+                                &pds_upload_out->pvr_bo);
    if (result != VK_SUCCESS)
-      return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+      return result;
 
-   list_add(&pds_upload_out->pvr_bo->link, &cmd_buffer->bo_list);
+   map = pvr_bo_suballoc_get_map_addr(pds_upload_out->pvr_bo);
+
+   if (data) {
+      memcpy(map, data, data_size);
+      pds_upload_out->data_offset = pds_upload_out->pvr_bo->dev_addr.addr -
+                                    device->heaps.pds_heap->base_addr.addr;
+      pds_upload_out->data_size = data_aligned_size / 4;
+   } else {
+      pds_upload_out->data_offset = 0;
+      pds_upload_out->data_size = 0;
+   }
+
+   if (code) {
+      memcpy((uint8_t *)map + code_offset, code, code_size);
+      pds_upload_out->code_offset =
+         (pds_upload_out->pvr_bo->dev_addr.addr + code_offset) -
+         device->heaps.pds_heap->base_addr.addr;
+      pds_upload_out->code_size = code_aligned_size / 4;
+   } else {
+      pds_upload_out->code_offset = 0;
+      pds_upload_out->code_size = 0;
+   }
 
    return VK_SUCCESS;
 }
@@ -5772,11 +5921,12 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
    uint64_t *qword_buffer;
    VkResult result;
 
-   result = pvr_arch_cmd_buffer_alloc_mem(
-      cmd_buffer,
-      cmd_buffer->device->heaps.pds_heap,
-      PVR_DW_TO_BYTES(pds_info->data_size_in_dwords),
-      &pvr_bo);
+   result = pvr_cmd_arena_alloc(cmd_buffer,
+                                PVR_CMD_ARENA_PDS,
+                                PVR_DW_TO_BYTES(pds_info->data_size_in_dwords),
+                                0,
+                                false,
+                                &pvr_bo);
    if (result != VK_SUCCESS)
       return result;
 
@@ -6096,11 +6246,12 @@ static VkResult pvr_setup_descriptor_mappings(
    if (!pds_info->data_size_in_dwords)
       return VK_SUCCESS;
 
-   result = pvr_arch_cmd_buffer_alloc_mem(
-      cmd_buffer,
-      device->heaps.pds_heap,
-      PVR_DW_TO_BYTES(pds_info->data_size_in_dwords),
-      &pvr_bo);
+   result = pvr_cmd_arena_alloc(cmd_buffer,
+                                PVR_CMD_ARENA_PDS,
+                                PVR_DW_TO_BYTES(pds_info->data_size_in_dwords),
+                                0,
+                                false,
+                                &pvr_bo);
    if (result != VK_SUCCESS)
       return result;
 
@@ -8618,11 +8769,12 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
    ppp_state_words_count = buffer_ptr - ppp_state_words;
    assert(ppp_state_words_count <= PVR_MAX_PPP_STATE_DWORDS);
 
-   result =
-      pvr_arch_cmd_buffer_alloc_mem(cmd_buffer,
-                                    cmd_buffer->device->heaps.general_heap,
-                                    PVR_DW_TO_BYTES(ppp_state_words_count),
-                                    &pvr_bo);
+   result = pvr_cmd_arena_alloc(cmd_buffer,
+                                PVR_CMD_ARENA_GENERAL,
+                                PVR_DW_TO_BYTES(ppp_state_words_count),
+                                0,
+                                false,
+                                &pvr_bo);
    if (result != VK_SUCCESS)
       return result;
 

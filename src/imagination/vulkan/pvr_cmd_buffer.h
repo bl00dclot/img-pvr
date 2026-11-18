@@ -583,6 +583,8 @@ struct pvr_scissor_words {
    uint32_t w1;
 };
 
+struct pvr_cmd_arena_so_block;
+
 struct pvr_cmd_buffer {
    struct vk_command_buffer vk;
 
@@ -611,6 +613,22 @@ struct pvr_cmd_buffer {
 
    /* List of pvr_bo structs associated with this cmd buffer. */
    struct list_head bo_list;
+
+   /* XCLIPSE: per-command-buffer bump arenas for the per-draw uploads (push
+    * constants, PDS data, PPP state). A chunk is one device suballocation
+    * (kept on bo_list); allocations inside it need no lock and no malloc.
+    * Command buffers are externally synchronized, so none is needed here.
+    */
+   struct {
+      struct pvr_suballoc_bo *chunk;
+      uint32_t used;
+      uint32_t next_size;
+   } arena[2];
+
+   /* Blocks of pvr_suballoc_bo structs handed out by the arenas. */
+   struct list_head arena_so_blocks;
+   struct pvr_cmd_arena_so_block *arena_so_cur;
+   uint32_t arena_so_used;
 
    struct list_head sub_cmds;
 
