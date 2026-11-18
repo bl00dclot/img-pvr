@@ -189,6 +189,9 @@ struct pvr_sub_cmd_gfx {
 
    bool empty_cmd;
 
+   /* XCLIPSE: a fragment barrier's transparent object is waiting for a primitive. */
+   bool tobj_pending;
+
    /* True if any fragment shader used in this sub command uses atomic
     * operations.
     */
@@ -791,6 +794,10 @@ void PVR_PER_ARCH(reset_graphics_dirty_state)(
 #   define pvr_arch_reset_graphics_dirty_state \
       PVR_PER_ARCH(reset_graphics_dirty_state)
 
+void PVR_PER_ARCH(flush_pending_tobj)(struct pvr_cmd_buffer *const cmd_buffer);
+
+#   define pvr_arch_flush_pending_tobj PVR_PER_ARCH(flush_pending_tobj)
+
 void PVR_PER_ARCH(calculate_vertex_cam_size)(
    const struct pvr_device_info *dev_info,
    const uint32_t vs_output_size,
@@ -836,6 +843,10 @@ void PVR_PER_ARCH(reset_graphics_dirty_state)(
 
 #   define pvr_arch_reset_graphics_dirty_state \
       PVR_PER_ARCH(reset_graphics_dirty_state)
+
+void PVR_PER_ARCH(flush_pending_tobj)(struct pvr_cmd_buffer *const cmd_buffer);
+
+#   define pvr_arch_flush_pending_tobj PVR_PER_ARCH(flush_pending_tobj)
 
 void PVR_PER_ARCH(calculate_vertex_cam_size)(
    const struct pvr_device_info *dev_info,

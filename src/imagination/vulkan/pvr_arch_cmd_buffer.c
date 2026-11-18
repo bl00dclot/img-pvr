@@ -2974,6 +2974,8 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
       }
 
       if (secondary_cont) {
+         /* The primary's later draws still need the ordering. */
+         pvr_arch_flush_pending_tobj(cmd_buffer);
          result = pvr_arch_csb_emit_return(&gfx_sub_cmd->control_stream);
          if (result != VK_SUCCESS)
             return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
@@ -9327,6 +9329,8 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
 
    pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_GRAPHICS);
 
+   pvr_arch_flush_pending_tobj(cmd_buffer);
+
    sub_cmd = &state->current_sub_cmd->gfx;
    sub_cmd->empty_cmd = false;
 
@@ -10589,6 +10593,7 @@ void PVR_PER_ARCH(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
     * Can't just copy state from the secondary because the recording state of
     * the secondary command buffers would have been deleted at this point.
     */
+   pvr_arch_flush_pending_tobj(cmd_buffer);
    pvr_arch_reset_graphics_dirty_state(cmd_buffer, false);
 
    if (state->current_sub_cmd &&
@@ -10641,6 +10646,9 @@ void PVR_PER_ARCH(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    }
 }
 
+extern uint64_t pco_debug; /* XCLIPSE: PCO_DEBUG bit 31 = no_lazytobj, see pco_internal.h */
+#define PCO_DEBUG_LAZYTOBJ_OFF ((pco_debug >> 31) & 1)
+
 static void pvr_insert_transparent_obj(struct pvr_cmd_buffer *const cmd_buffer,
                                        struct pvr_sub_cmd_gfx *const sub_cmd)
 {
@@ -10679,6 +10687,26 @@ static void pvr_insert_transparent_obj(struct pvr_cmd_buffer *const cmd_buffer,
 
    /* Reset graphics state. */
    pvr_arch_reset_graphics_dirty_state(cmd_buffer, false);
+}
+
+/* XCLIPSE: a fragment-to-fragment barrier inside a render pass only marks the
+ * transparent object pending (PCO_DEBUG=no_lazytobj emits it at the barrier as
+ * before). It is emitted, full render area, in front of the next primitive
+ * that goes into the control stream (draw, secondary command buffers, a
+ * subpass change); back-to-back barriers share one, and one that no
+ * primitive follows in the same render is dropped, since the object only
+ * orders later primitives against earlier ones.
+ */
+void pvr_arch_flush_pending_tobj(struct pvr_cmd_buffer *const cmd_buffer)
+{
+   struct pvr_sub_cmd *const sub_cmd = cmd_buffer->state.current_sub_cmd;
+
+   if (!sub_cmd || sub_cmd->type != PVR_SUB_CMD_TYPE_GRAPHICS ||
+       !sub_cmd->gfx.tobj_pending)
+      return;
+
+   sub_cmd->gfx.tobj_pending = false;
+   pvr_insert_transparent_obj(cmd_buffer, &sub_cmd->gfx);
 }
 
 static inline struct pvr_render_subpass *
@@ -10787,6 +10815,8 @@ void PVR_PER_ARCH(CmdNextSubpass2)(VkCommandBuffer commandBuffer,
    /* If hw_subpass_load_op is valid then pvr_write_load_op_control_stream
     * has already done a full-screen transparent object.
     */
+   pvr_arch_flush_pending_tobj(cmd_buffer);
+
    if (rp_info->isp_userpass == ROGUE_CR_ISP_CTL_UPASS_START_SIZE_MAX &&
        !hw_subpass_load_op) {
       pvr_insert_transparent_obj(cmd_buffer, &state->current_sub_cmd->gfx);
@@ -11038,7 +11068,10 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
          assert(current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
 
          /* Flush all fragment work up to this point. */
-         pvr_insert_transparent_obj(cmd_buffer, &current_sub_cmd->gfx);
+         if (PCO_DEBUG_LAZYTOBJ_OFF)
+            pvr_insert_transparent_obj(cmd_buffer, &current_sub_cmd->gfx);
+         else
+            current_sub_cmd->gfx.tobj_pending = true;
          break;
 
       case PVR_PIPELINE_STAGE_COMPUTE_BIT:

@@ -2236,6 +2236,7 @@ static void pvr_clear_attachments(struct pvr_cmd_buffer *cmd_buffer,
 
    assert(cmd_buffer->state.current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
 
+   pvr_arch_flush_pending_tobj(cmd_buffer);
    pvr_arch_reset_graphics_dirty_state(cmd_buffer, false);
 
    /* We'll be emitting to the control stream. */
