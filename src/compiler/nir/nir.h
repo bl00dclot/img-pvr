@@ -5717,6 +5717,11 @@ bool nir_lower_indirect_derefs_to_if_else_trees(nir_shader *shader,
                                                 nir_variable_mode modes,
                                                 uint32_t max_lower_array_len);
 
+bool nir_lower_indirect_derefs_to_if_else_trees_ranged(nir_shader *shader,
+                                                       nir_variable_mode modes,
+                                                       uint32_t max_lower_array_len,
+                                                       bool use_ranges);
+
 bool nir_lower_indirect_var_derefs_to_if_else_trees(nir_shader *shader,
                                                     const struct set *vars);
 

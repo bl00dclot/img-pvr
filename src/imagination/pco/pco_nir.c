@@ -700,9 +700,10 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       if (!PCO_DEBUG(NO_SCRTREE))
          NIR_PASS(_,
                   nir,
-                  nir_lower_indirect_derefs_to_if_else_trees,
+                  nir_lower_indirect_derefs_to_if_else_trees_ranged,
                   nir_var_function_temp,
-                  PCO_SCRATCH_TREE_MAX_LEN);
+                  PCO_SCRATCH_TREE_MAX_LEN,
+                  !PCO_DEBUG(NO_SELBOUND));
 
       /* TODO: test with different size_threshold values. */
       NIR_PASS(_,
@@ -713,11 +714,14 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                glsl_get_word_size_align_bytes);
    }
 
+   /* XCLIPSE: the tree only covers the elements the index can reach
+    * (no_selbound turns that off). */
    NIR_PASS(_,
             nir,
-            nir_lower_indirect_derefs_to_if_else_trees,
+            nir_lower_indirect_derefs_to_if_else_trees_ranged,
             nir_var_function_temp,
-            UINT32_MAX);
+            UINT32_MAX,
+            !PCO_DEBUG(NO_SELBOUND));
 
    pco_nir_opt(ctx, nir, data, true);
    NIR_PASS(_, nir, nir_opt_idiv_const, 32);

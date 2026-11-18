@@ -61,6 +61,7 @@ static const struct debug_named_value pco_debug_options[] = {
    { "no_predcoal", PCO_DEBUG_NO_PREDCOAL, "XCLIPSE: keep the copy into a phi register after a predicated producer (A/B)." },
    { "ra_calls_fail", PCO_DEBUG_RA_CALLS_FAIL, "XCLIPSE: pretend register allocation of a shader with subroutines needs a spill (tests the no-calls fallback)." },
    { "no_calls", PCO_DEBUG_NO_CALLS, "XCLIPSE: inline every function (no subroutine calls) (A/B)." },
+   { "no_selbound", PCO_DEBUG_NO_SELBOUND, "XCLIPSE: if/else trees over indirectly indexed temp arrays cover every element, not only those the index can reach (A/B)." },
    DEBUG_NAMED_VALUE_END,
 };
 
