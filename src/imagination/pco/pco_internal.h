@@ -83,8 +83,9 @@ enum pco_debug {
    PCO_DEBUG_NO_DYNOFF_SKIP = BITFIELD64_BIT(19),
    PCO_DEBUG_NO_UBRANCH = BITFIELD64_BIT(20),
    PCO_DEBUG_NO_SHAREDSRC = BITFIELD64_BIT(21),
-   /* Board 6 lanes. Bits 23 and 27 are not used (23: sopblend, 27: no_ubrfast left out). */
+   /* Board 6 lanes. Bit 23 is not used (23: sopblend); bit 27 is no_ubrfast, applied here. */
    PCO_DEBUG_NO_PREDCOAL = BITFIELD64_BIT(22),
+   PCO_DEBUG_NO_UBRFAST = BITFIELD64_BIT(27),
    PCO_DEBUG_NO_CALLS = BITFIELD64_BIT(24),
    PCO_DEBUG_NO_LITSHARED = BITFIELD64_BIT(25),
    PCO_DEBUG_NO_FETCHCOORD = BITFIELD64_BIT(26),

@@ -120,6 +120,19 @@ static unsigned body_instr_count(struct list_head *body)
    return n;
 }
 
+/* XCLIPSE: ubrest: a uniform if is if-converted whatever its body size and gets one predicated branch over the
+ * then-body (tstz into p0, `if(p0) br target`), not the emc/pe cndst/br.allinst/cndend sequence. The bodies stay
+ * predicated, so the branch is only a shortcut: correct whether or not the hardware takes it. The target is an empty
+ * block after the then-body (the else body starts there, predicated on the opposite condition, or the if ends).
+ * vkbench ubs1..8 (10 uniform ifs, N dependent fmads each, 680 MHz, 3D ms): branch / predicate-only = 0.42-0.61
+ * with all flags off, 0.77-0.80 with every other flag on, 1.00-1.025 with all on (N=1..8); the old cndst branch was
+ * 1.06-1.50x slower than predicate-only with all flags on. The vendor's own form (lanes/ubogap.md dumps) is a tst
+ * into p0 plus one control group in front of predicated bodies. PCO_DEBUG=no_ubrfast restores the old rule below. */
+static inline bool ubrfast(pco_if *pif)
+{
+   return pif->uniform_cond && !PCO_DEBUG(NO_UBRFAST) && !PCO_DEBUG(NO_PRED_CF) && !list_is_empty(&pif->then_body);
+}
+
 static inline bool can_pred_exec(pco_if *pif)
 {
    if (PCO_DEBUG(NO_PRED_CF))
@@ -148,6 +161,9 @@ static inline bool can_pred_exec(pco_if *pif)
     * on for N=8. Bodies of up to 5 ops therefore stay predicated (the old limit 5 branched N>=4, 31 % slower with all flags on
     * and only 13 % faster with all off). N=6 is a tie. The game corpus has no uniform body of 6-7 ops: bench-only.
     */
+   if (ubrfast(pif))
+      return true;
+
    if (pif->uniform_cond && !PCO_DEBUG(NO_UBRANCH) &&
        body_instr_count(&pif->then_body) + body_instr_count(&pif->else_body) >
           7)
@@ -192,6 +208,17 @@ lower_if_pred_exec(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
 
    set_body_exec_cnd(&pif->then_body,
                      invert_cond ? PCO_EXEC_CND_E1_Z1 : PCO_EXEC_CND_E1_Z0);
+
+   if (ubrfast(pif)) {
+      /* Then-body skipped when p0 says the condition failed (p0 = cond is zero); the bodies stay predicated, so a
+       * branch that is not taken for any reason only costs time. With an else body the target is an empty block
+       * between the two bodies. */
+      pco_block *target = cf_section_create(func, &pif->cf_node, has_else ? &pif->interlogue : &pif->epilogue,
+                                            has_else ? PCO_CF_NODE_FLAG_INTERLOGUE : PCO_CF_NODE_FLAG_EPILOGUE);
+      pco_br(&b, &target->cf_node,
+             .exec_cnd = invert_cond ? PCO_EXEC_CND_E1_Z0 : PCO_EXEC_CND_E1_Z1,
+             .branch_cnd = PCO_BRANCH_CND_EXEC_COND);
+   }
 
    if (has_else) {
       set_body_exec_cnd(&pif->else_body,

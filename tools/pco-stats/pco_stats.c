@@ -905,6 +905,17 @@ usage:
       fclose(mf);
       if (dump)
          fputs(text, stderr);
+      /* PCO_STATS_BIN=<prefix>: write the encoded code of each stage to <prefix>.<vs|fs>.bin */
+      const char *binp = getenv("PCO_STATS_BIN");
+      if (binp) {
+         char fn[512];
+         snprintf(fn, sizeof(fn), "%s.%s.bin", binp, s == MESA_SHADER_VERTEX ? "vs" : "fs");
+         FILE *bf = fopen(fn, "wb");
+         if (bf) {
+            fwrite(pco_shader_binary_data(sh), 1, pco_shader_binary_size(sh), bf);
+            fclose(bf);
+         }
+      }
       struct counts c = { 0 };
       count_ops(text, &c);
       free(text);
