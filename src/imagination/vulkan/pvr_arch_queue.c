@@ -1059,9 +1059,10 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
    struct pvr_device *device = driver_queue->device;
    VkResult result;
 
-   /* XCLIPSE: PVR_DEBUG=nodrain: the drain below makes submit N+1 block the
-    * application until all GPU work of submit N is done, so TA(N+1) never
-    * overlaps 3D(N) (measured: 0 ms overlap; -5 ms T5_pipe without it). Every
+   /* XCLIPSE: no drain by default (PVR_DEBUG=drain restores it). The drain
+    * makes submit N+1 block the application until all GPU work of submit N is
+    * done, so TA(N+1) never overlaps 3D(N) (measured: 0 ms overlap; -5 ms
+    * T5_pipe without it). Every
     * wait it covers can stay GPU-side, so skip the CPU wait and keep both sync
     * arrays: last_job_signal_sync orders later barriers, events and signals
     * after submit N; next_job_wait_sync carries a barrier or vkCmdWaitEvents
@@ -1070,7 +1071,7 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
     * spec requires since later submissions are in its second scope. Both are
     * replaced per job type and freed at queue destroy, so they do not grow.
     */
-   if (!PVR_IS_DEBUG_SET(NODRAIN)) {
+   if (PVR_IS_DEBUG_SET(DRAIN)) {
       result = pvr_clear_last_submits_syncs(driver_queue);
       if (result != VK_SUCCESS)
          return result;

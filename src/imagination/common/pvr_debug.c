@@ -38,8 +38,10 @@ static const struct debug_named_value debug_control[] = {
      "Dump descriptor set and pipeline layouts." },
    { "info", PVR_DEBUG_INFO,
      "Display information about the driver and device." },
-{ "nodrain", PVR_DEBUG_NODRAIN,
-"Do not CPU-wait for the previous submit at the start of vkQueueSubmit." },
+{ "drain", PVR_DEBUG_DRAIN,
+"CPU-wait for the previous submit at the start of vkQueueSubmit (old default)." },
+/* XCLIPSE: no drain is the default; "nodrain" stays so older scripts parse. */
+{ "nodrain", 0, "No effect (not draining is the default)." },
    DEBUG_NAMED_VALUE_END
 };
 /* clang-format on */
