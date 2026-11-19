@@ -201,6 +201,13 @@ static void pvr_srv_render_ctx_fw_static_state_init(
    memset(static_state, 0, sizeof(*static_state));
 
    regs->vdm_context_state_base_addr = ws_static_state->vdm_ctx_state_base_addr;
+#if PVR_SRV_DDK == 113
+   /* XCLIPSE: the vendor sends base + PVR_VDM_CTX_RESUME_OFFSET here (docs/ddk113/CAPTURE.md).
+    * The same line in pvr_arch_srv_job_render.c sits in a copy of this function that is never
+    * called, so 1.13 got 0 until now.
+    */
+   regs->vdm_context_state_resume_addr = ws_static_state->vdm_ctx_state_resume_addr;
+#endif
    regs->ta_context_state_base_addr = ws_static_state->geom_ctx_state_base_addr;
 
    STATIC_ASSERT(ARRAY_SIZE(regs->ta_state) ==
