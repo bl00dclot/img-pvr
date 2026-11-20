@@ -44,6 +44,7 @@
 #include "util/compiler.h"
 #include "util/format/format_utils.h"
 #include "util/format/u_formats.h"
+#include "util/format/u_format.h"
 #include "util/half_float.h"
 #include "util/log.h"
 #include "util/macros.h"
@@ -233,8 +234,11 @@ static inline const struct pvr_format *
 pvr_get_format(struct pvr_physical_device *pdevice, VkFormat vk_format)
 {
    enum pipe_format format = vk_format_to_pipe_format(vk_format);
+   /* XCLIPSE: ASTC is only usable on cores with the ASTC decoder. */
    if (format < pdevice->formats.count &&
-       pdevice->formats.formats[format].bind != 0) {
+       pdevice->formats.formats[format].bind != 0 &&
+       (util_format_description(format)->layout != UTIL_FORMAT_LAYOUT_ASTC ||
+        PVR_HAS_FEATURE(&pdevice->dev_info, astc))) {
       return &pdevice->formats.formats[format];
    }
 
@@ -282,7 +286,14 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
          } else {
             flags |= VK_FORMAT_FEATURE_2_BLIT_SRC_BIT;
          }
-      } else if (!vk_format_is_block_compressed(vk_format)) {
+      } else if (vk_format_is_block_compressed(vk_format)) {
+         /* XCLIPSE: linear block-compressed images are copy-only (raw
+          * block copies, no sampling); needed by the Android baseline
+          * profile.
+          */
+         flags |= VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
+                  VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+      } else {
          flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
                   VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
                   VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
