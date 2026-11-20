@@ -3503,8 +3503,17 @@ static void pvr_rpm_start(struct pvr_cmd_buffer *cmd_buffer)
       const struct pvr_sub_cmd *prev =
          list_last_entry(&cmd_buffer->sub_cmds, struct pvr_sub_cmd, link);
 
+      const struct pvr_render_pass_info *info =
+         &cmd_buffer->state.render_pass_info;
+
+      /* Only a sub command of the same pass and render area can merge: keeping the tables for any
+       * other would grow them without bound over a run of passes that never merge.
+       */
       keep = prev->owned && prev->type == PVR_SUB_CMD_TYPE_GRAPHICS &&
-             prev->gfx.rpm.open;
+             prev->gfx.rpm.open && prev->gfx.rpm.pass == info->pass &&
+             prev->gfx.rpm.rstate == info->rstate &&
+             !memcmp(&prev->gfx.rpm.area, &info->render_area,
+                     sizeof(info->render_area));
    }
 
    if (keep) {
@@ -3515,6 +3524,7 @@ static void pvr_rpm_start(struct pvr_cmd_buffer *cmd_buffer)
       util_dynarray_clear(&cmd_buffer->depth_bias_array);
       util_dynarray_clear(&cmd_buffer->scissor_array);
    }
+   cmd_buffer->depth_bias_base = cmd_buffer->depth_bias_array.size;
 }
 
 VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
@@ -3638,7 +3648,9 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
       UNREACHABLE("Unsupported sub-command type");
    }
 
-   if (type == PVR_SUB_CMD_TYPE_GRAPHICS && PVR_IS_DEBUG_SET(RPMERGE))
+   /* A secondary continuing a pass keeps its tables across its sub commands (only primaries merge). */
+   if (type == PVR_SUB_CMD_TYPE_GRAPHICS && PVR_IS_DEBUG_SET(RPMERGE) &&
+       cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY)
       pvr_rpm_start(cmd_buffer);
 
    list_addtail(&sub_cmd->link, &cmd_buffer->sub_cmds);
@@ -8259,7 +8271,7 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
    if (ispctl->dbenable &&
        (BITSET_TEST(dynamic_state->dirty,
                     MESA_VK_DYNAMIC_RS_DEPTH_BIAS_FACTORS) ||
-        cmd_buffer->depth_bias_array.size == 0)) {
+        cmd_buffer->depth_bias_array.size == cmd_buffer->depth_bias_base)) {
       struct pvr_depth_bias_state depth_bias = {
          .constant_factor = pvr_calculate_final_depth_bias_contant_factor(
             dev_info,

@@ -633,6 +633,10 @@ struct pvr_cmd_buffer {
 
    /* Array of struct pvr_depth_bias_state. */
    struct util_dynarray depth_bias_array;
+   /* XCLIPSE: PVR_DEBUG=rpmerge: size in bytes of the entries kept from the sub command before
+    * (pvr_rpm_start); the array counts as empty for this sub command while it is this size.
+    */
+   size_t depth_bias_base;
 
    /* Array of struct pvr_scissor_words. */
    struct util_dynarray scissor_array;
