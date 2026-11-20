@@ -197,6 +197,8 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_timeline_semaphore = true,
       .KHR_unified_image_layouts = true,
       .KHR_uniform_buffer_standard_layout = true,
+      /* XCLIPSE: storage buffer pointers only; see lower_variable_descriptor() in pco_nir_vk.c. */
+      .KHR_variable_pointers = true,
       .KHR_vertex_attribute_divisor = true,
       .KHR_vulkan_memory_model = true,
       .KHR_workgroup_memory_explicit_layout = true,
@@ -319,6 +321,7 @@ static void pvr_physical_device_get_supported_features(
       .uniformAndStorageBuffer16BitAccess = false,
       .storagePushConstant16 = false,
       .storageInputOutput16 = false,
+      .variablePointersStorageBuffer = true,
       .variablePointers = false,
       .protectedMemory = false,
       .samplerYcbcrConversion = true,

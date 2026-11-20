@@ -539,7 +539,7 @@ static nir_shader *load(const char *path, mesa_shader_stage stage, void *mem_ctx
       .Matrix = true, .Shader = true, .InputAttachment = true, .Sampled1D = true, .Image1D = true,
       .SampledBuffer = true, .ImageBuffer = true, .ImageQuery = true, .DerivativeControl = true,
       .ImageGatherExtended = true, .StorageImageExtendedFormats = true, .ClipDistance = true,
-      .CullDistance = true, .MinLod = true, .Linkage = true,
+      .CullDistance = true, .MinLod = true, .Linkage = true, .VariablePointersStorageBuffer = true,
    };
    struct spirv_to_nir_options opts = *pco_spirv_options();
    opts.capabilities = &caps;
