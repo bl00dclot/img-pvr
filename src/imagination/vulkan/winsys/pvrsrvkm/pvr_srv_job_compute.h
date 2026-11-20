@@ -54,6 +54,9 @@ VkResult pvr_srv_winsys_compute_ctx_create(
    const struct pvr_device_info *dev_info,
    struct pvr_winsys_compute_ctx **const ctx_out);
 void pvr_srv_winsys_compute_ctx_destroy(struct pvr_winsys_compute_ctx *ctx);
+#if PVR_SRV_DDK == 113
+bool pvr_srv_winsys_compute_ctx_was_reset(const struct pvr_winsys_compute_ctx *ctx);
+#endif
 
 #ifdef PVR_PER_ARCH
 VkResult PVR_PER_ARCH(srv_winsys_compute_submit)(

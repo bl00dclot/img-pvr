@@ -302,6 +302,19 @@ err_free_srv_ctx:
    return vk_error(NULL, VK_ERROR_INITIALIZATION_FAILED);
 }
 
+#if PVR_SRV_DDK == 113
+bool pvr_srv_winsys_render_ctx_was_reset(const struct pvr_winsys_render_ctx *ctx)
+{
+   const struct pvr_srv_winsys_render_ctx *srv_ctx =
+      to_pvr_srv_winsys_render_ctx(ctx);
+   uint32_t reason;
+
+   return pvr_srv_rgx_get_last_reset_reason(ctx->ws->render_fd, false,
+                                            srv_ctx->handle, &reason) &&
+          pvr_srv_reset_reason_is_loss(reason);
+}
+#endif
+
 void pvr_srv_winsys_render_ctx_destroy(struct pvr_winsys_render_ctx *ctx)
 {
    struct pvr_srv_winsys *srv_ws = to_pvr_srv_winsys(ctx->ws);

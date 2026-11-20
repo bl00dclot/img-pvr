@@ -25,6 +25,8 @@
 #include "pvr_framebuffer.h"
 #include "pvr_free_list.h"
 #include "pvr_instance.h"
+#include "pvr_job_compute.h"
+#include "pvr_job_context.h"
 #include "pvr_job_render.h"
 #include "pvr_macros.h"
 #include "pvr_physical_device.h"
@@ -815,6 +817,36 @@ static void pvr_device_dummy_rt_finish(struct pvr_device *device)
    pvr_render_target_dataset_destroy(device->dummy_rt.rt_dataset);
 }
 
+/* XCLIPSE: vk_device::check_status. Asks the kernel whether the firmware reset any of our queue
+ * contexts since creation (DDK 1.13 only; the transfer context has no such query). The runtime
+ * calls this after every fence/semaphore/queue wait and our sync wait calls it while blocked,
+ * so a reset is noticed even when the kernel signalled the fences. vk_device_set_lost latches
+ * the result; once lost, the runtime short-circuits before we get here again. */
+static VkResult pvr_device_check_status(struct vk_device *vk_device)
+{
+   struct pvr_device *device = container_of(vk_device, struct pvr_device, vk);
+   const struct pvr_winsys_ops *ops = device->ws->ops;
+
+   vk_foreach_queue (vk_queue, vk_device) {
+      struct pvr_queue *queue = container_of(vk_queue, struct pvr_queue, vk);
+
+      if (ops->render_ctx_was_reset && queue->gfx_ctx &&
+          ops->render_ctx_was_reset(queue->gfx_ctx->ws_ctx))
+         return vk_device_set_lost(vk_device, "GPU reset (render context)");
+
+      if (ops->compute_ctx_was_reset) {
+         if (queue->compute_ctx &&
+             ops->compute_ctx_was_reset(queue->compute_ctx->ws_ctx))
+            return vk_device_set_lost(vk_device, "GPU reset (compute context)");
+         if (queue->query_ctx &&
+             ops->compute_ctx_was_reset(queue->query_ctx->ws_ctx))
+            return vk_device_set_lost(vk_device, "GPU reset (query context)");
+      }
+   }
+
+   return VK_SUCCESS;
+}
+
 VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
                                      const VkDeviceCreateInfo *pCreateInfo,
                                      const VkAllocationCallbacks *pAllocator,
@@ -868,6 +900,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    device->instance = instance;
    device->pdevice = pdevice;
    device->ws = ws;
+   device->vk.check_status = pvr_device_check_status;
 
    /* XCLIPSE: device-wide shader cache for pipelines created without a
     * VkPipelineCache (also backs the disk cache). Optional: without it

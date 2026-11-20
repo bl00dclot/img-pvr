@@ -1578,3 +1578,49 @@ out_free:
    free(ta_fence_blocks);
    return vk_result;
 }
+
+/* XCLIPSE: last reset reason of a render or compute context (DDK 1.13 RGXGETLAST*CONTEXTRESETREASON).
+ * Returns false when the call fails, in which case *reason is left NONE (0). */
+bool pvr_srv_rgx_get_last_reset_reason(int fd,
+                                       bool compute,
+                                       void *context,
+                                       uint32_t *reason)
+{
+   *reason = 0;
+
+   if (compute) {
+      struct ddk113_in_rgxgetlastcomputecontextresetreason in = {
+         .hComputeContext = h64(context),
+      };
+      struct ddk113_out_rgxgetlastcomputecontextresetreason out = {
+         .eError = PVR_SRV_ERROR_BRIDGE_CALL_FAILED,
+      };
+
+      if (CALL(fd,
+               PVR_SRV_BRIDGE_RGXCMP,
+               DDK113_BRIDGE_RGXCMP_RGXGETLASTCOMPUTECONTEXTRESETREASON,
+               &in,
+               &out) ||
+          out.eError != PVR_SRV_OK)
+         return false;
+      *reason = out.ui32LastResetReason;
+   } else {
+      struct ddk113_in_rgxgetlastrendercontextresetreason in = {
+         .hRenderContext = h64(context),
+      };
+      struct ddk113_out_rgxgetlastrendercontextresetreason out = {
+         .eError = PVR_SRV_ERROR_BRIDGE_CALL_FAILED,
+      };
+
+      if (CALL(fd,
+               PVR_SRV_BRIDGE_RGXTA3D,
+               DDK113_BRIDGE_RGXTA3D_RGXGETLASTRENDERCONTEXTRESETREASON,
+               &in,
+               &out) ||
+          out.eError != PVR_SRV_OK)
+         return false;
+      *reason = out.ui32LastResetReason;
+   }
+
+   return true;
+}

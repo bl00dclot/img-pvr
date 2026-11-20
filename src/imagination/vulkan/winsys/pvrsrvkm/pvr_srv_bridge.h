@@ -25,6 +25,7 @@
 #define PVR_SRV_BRIDGE_H
 
 #include <stdbool.h>
+#include "fw-api/pvr_rogue_fwif_shared.h"
 #include <stdint.h>
 
 #include "drm-uapi/drm.h"
@@ -1009,6 +1010,30 @@ pvr_srv_rgx_create_compute_context(int fd,
                                    uint32_t max_deadline_ms,
                                    void **const compute_context_out);
 void pvr_srv_rgx_destroy_compute_context(int fd, void *compute_context);
+
+#if PVR_SRV_DDK == 113
+/* XCLIPSE: see pvr_srv_bridge_ddk113.c. */
+bool pvr_srv_rgx_get_last_reset_reason(int fd,
+                                       bool compute,
+                                       void *context,
+                                       uint32_t *reason);
+
+/* XCLIPSE: reasons that mean our work was lost. INNOCENT_* (another context hung, the firmware
+ * replays ours) and HARD_CONTEXT_SWITCH (scheduling, not a fault) are not device loss. */
+static inline bool pvr_srv_reset_reason_is_loss(uint32_t reason)
+{
+   switch (reason) {
+   case ROGUE_CONTEXT_RESET_REASON_GUILTY_LOCKUP:
+   case ROGUE_CONTEXT_RESET_REASON_GUILTY_OVERRUNING:
+   case ROGUE_CONTEXT_RESET_REASON_FW_PAGEFAULT:
+   case ROGUE_CONTEXT_RESET_REASON_FW_EXEC_ERR:
+   case ROGUE_CONTEXT_RESET_REASON_HOST_WDG_FW_ERR:
+      return true;
+   default:
+      return false;
+   }
+}
+#endif
 
 VkResult pvr_srv_rgx_kick_compute2(int fd,
                                    void *compute_context,

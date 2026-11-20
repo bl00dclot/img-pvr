@@ -647,6 +647,14 @@ static void pvr_srv_winsys_get_heaps_info(struct pvr_winsys *ws,
 
 PER_ARCH_FUNCS(rogue);
 
+#if PVR_SRV_DDK == 113
+#   define PVR_SRV_WAS_RESET_OPS                                              \
+      .render_ctx_was_reset = pvr_srv_winsys_render_ctx_was_reset,            \
+      .compute_ctx_was_reset = pvr_srv_winsys_compute_ctx_was_reset,
+#else
+#   define PVR_SRV_WAS_RESET_OPS
+#endif
+
 #define SRV_WINSYS(arch)                                                      \
    static const struct pvr_winsys_ops pvr_##arch##_srv_winsys_ops = {         \
       .destroy = pvr_srv_winsys_destroy,                                      \
@@ -672,6 +680,7 @@ PER_ARCH_FUNCS(rogue);
       .render_submit = pvr_##arch##_srv_winsys_render_submit,                 \
       .compute_ctx_create = pvr_srv_winsys_compute_ctx_create,                \
       .compute_ctx_destroy = pvr_srv_winsys_compute_ctx_destroy,              \
+      PVR_SRV_WAS_RESET_OPS                                                   \
       .compute_submit = pvr_##arch##_srv_winsys_compute_submit,               \
       .transfer_ctx_create = pvr_srv_winsys_transfer_ctx_create,              \
       .transfer_ctx_destroy = pvr_srv_winsys_transfer_ctx_destroy,            \
