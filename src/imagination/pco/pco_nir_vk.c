@@ -75,12 +75,17 @@ static bool lower_load_vulkan_descriptor(nir_intrinsic_instr *intr)
    return true;
 }
 
+/* A stage reaches at most maxPerStageDescriptorStorageBuffers (16) SSBO bindings. */
 #define PCO_MAX_DESC_CANDIDATES 16
+/* Bound on the phi/bcsel nodes visited per access. */
+#define PCO_MAX_DESC_NODES 1024
 
 struct desc_candidates {
    unsigned count;
+   unsigned nodes;
    uint32_t packed[PCO_MAX_DESC_CANDIDATES];
 };
+
 
 static bool desc_exists(const pco_common_data *common, uint32_t packed)
 {
@@ -94,13 +99,13 @@ static bool desc_exists(const pco_common_data *common, uint32_t packed)
 }
 
 /* Collects the constant set/binding values a descriptor reference can take, through phis and selects. Values that
- * name no binding (a null pointer) are dropped: such a pointer cannot be dereferenced. Returns false if a value
- * is not traceable to constants.
+ * name no binding (a null pointer) and undefined values are dropped: such a pointer cannot be dereferenced. Every
+ * node is visited once. Returns false if a value is not traceable to constants or a bound is exceeded.
  */
 static bool collect_desc_candidates(const pco_common_data *common,
                                     nir_scalar s,
                                     struct desc_candidates *cands,
-                                    struct set *visited)
+                                    struct hash_table *visited)
 {
    s = nir_scalar_chase_movs(s);
 
@@ -121,11 +126,25 @@ static bool collect_desc_candidates(const pco_common_data *common,
       return true;
    }
 
-   if (nir_def_is_phi(s.def)) {
-      if (_mesa_set_search(visited, s.def))
-         return true;
+   if (nir_def_instr(s.def)->type == nir_instr_type_undef)
+      return true;
 
-      _mesa_set_add(visited, s.def);
+   /* Visited components per def, as a bit mask. */
+   struct hash_entry *entry = _mesa_hash_table_search(visited, s.def);
+   uintptr_t mask = entry ? (uintptr_t)entry->data : 0;
+   if (mask & BITFIELD_BIT(s.comp))
+      return true;
+
+   if (++cands->nodes > PCO_MAX_DESC_NODES)
+      return false;
+
+   mask |= BITFIELD_BIT(s.comp);
+   if (entry)
+      entry->data = (void *)mask;
+   else
+      _mesa_hash_table_insert(visited, s.def, (void *)mask);
+
+   if (nir_def_is_phi(s.def)) {
       nir_foreach_phi_src (src, nir_def_as_phi(s.def)) {
          if (!collect_desc_candidates(common,
                                       nir_get_scalar(src->src.ssa, s.comp),
@@ -217,18 +236,29 @@ static bool lower_variable_descriptor(nir_builder *b,
       return false;
 
    struct desc_candidates cands = { 0 };
-   struct set *visited = _mesa_pointer_set_create(NULL);
+   struct hash_table *visited = _mesa_pointer_hash_table_create(NULL);
    bool traced = collect_desc_candidates(common,
                                          nir_get_scalar(index, 0),
                                          &cands,
                                          visited);
-   _mesa_set_destroy(visited, NULL);
-
-   /* Left as is, the backend asserts on it: no shader the driver accepts makes such a value. */
-   if (!traced || !cands.count)
-      return false;
+   _mesa_hash_table_destroy(visited, NULL);
 
    b->cursor = nir_before_instr(&intr->instr);
+
+   /* Fail closed: the backend must never see a set/binding that is not constant. A pointer that is undefined,
+    * null or not traceable is treated as a null descriptor: loads, atomics and sizes give 0, stores are dropped.
+    */
+   if (!traced || !cands.count) {
+      bool has_dest = nir_intrinsic_infos[intr->intrinsic].has_dest;
+      if (has_dest) {
+         nir_def *v = intr->intrinsic == nir_intrinsic_is_null_descriptor
+                         ? nir_imm_true(b)
+                         : nir_imm_zero(b, intr->def.num_components, intr->def.bit_size);
+         nir_def_rewrite_uses(&intr->def, v);
+      }
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
    nir_def *res = emit_desc_ladder(b,
                                    intr,
                                    index_src,
