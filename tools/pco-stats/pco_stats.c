@@ -714,6 +714,10 @@ usage:
    if (vs) {
       pco_link_nir(ctx, vs, fs, &data[MESA_SHADER_VERTEX], &data[MESA_SHADER_FRAGMENT]);
       pco_rev_link_nir(ctx, vs, fs);
+   } else {
+      /* XCLIPSE: the driver always has a vertex shader and so always runs pco_rev_link_nir on the
+       * fragment shader; without one, FragCoord and PointCoord would keep their SPIR-V interpolation. */
+      pco_rev_link_nir(ctx, NULL, fs);
    }
 
    struct layout layout = { 0 };

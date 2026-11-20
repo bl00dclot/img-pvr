@@ -853,7 +853,8 @@ void pco_link_nir(pco_ctx *ctx,
  * stages.
  *
  * \param[in] ctx PCO compiler context.
- * \param[in,out] producer NIR producer shader.
+ * \param[in,out] producer NIR producer shader; XCLIPSE: may be NULL to only
+ *                       fix up the consumer's own interpolation qualifiers.
  * \param[in,out] consumer NIR consumer shader.
  */
 void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
@@ -867,6 +868,9 @@ void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
          in_var->data.interpolation = INTERP_MODE_SMOOTH;
       }
 
+      if (!producer)
+         continue;
+
       nir_foreach_shader_out_variable (out_var, producer) {
          if (!varyings_match(out_var, in_var))
             continue;
@@ -876,7 +880,7 @@ void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
       }
    }
 
-   if (pco_should_print_nir(producer)) {
+   if (producer && pco_should_print_nir(producer)) {
       puts("producer after pco_rev_link_nir:");
       nir_print_shader(producer, stdout);
    }
