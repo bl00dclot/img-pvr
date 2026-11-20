@@ -518,7 +518,7 @@ static void spirv_debug(void *priv, enum nir_spirv_debug_level level, size_t off
 }
 
 /* vk_spirv_to_nir() (src/vulkan/runtime/vk_nir.c) without the vk_device: same options and passes.
- * The capabilities are the Vulkan 1.0 core ones the driver's features turn on; a shader using another
+ * The capabilities are the Vulkan 1.0 core ones the driver's features turn on (shaderResourceMinLod is false: no MinLod); a shader using another
  * one fails to translate instead of silently compiling differently. */
 static nir_shader *load(const char *path, mesa_shader_stage stage, void *mem_ctx)
 {
@@ -539,7 +539,7 @@ static nir_shader *load(const char *path, mesa_shader_stage stage, void *mem_ctx
       .Matrix = true, .Shader = true, .InputAttachment = true, .Sampled1D = true, .Image1D = true,
       .SampledBuffer = true, .ImageBuffer = true, .ImageQuery = true, .DerivativeControl = true,
       .ImageGatherExtended = true, .StorageImageExtendedFormats = true, .ClipDistance = true,
-      .CullDistance = true, .MinLod = true, .Linkage = true, .VariablePointersStorageBuffer = true,
+      .CullDistance = true, .Linkage = true, .VariablePointersStorageBuffer = true,
    };
    struct spirv_to_nir_options opts = *pco_spirv_options();
    opts.capabilities = &caps;
