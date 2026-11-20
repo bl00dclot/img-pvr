@@ -257,7 +257,6 @@ static inline bool pvr_query_is_available(const struct pvr_query_pool *pool,
  * buffer region being accessed wasn't expect to have been written by the
  * device.
  */
-/* TODO: Handle device loss scenario properly. */
 static VkResult pvr_wait_for_available(struct pvr_device *device,
                                        const struct pvr_query_pool *pool,
                                        uint32_t query_idx)
@@ -279,7 +278,11 @@ static VkResult pvr_wait_for_available(struct pvr_device *device,
          return VK_SUCCESS;
    }
 
-   return vk_error(device, VK_ERROR_DEVICE_LOST);
+   /* XCLIPSE: latch the loss so later waits fail fast instead of each timing out. */
+   return vk_device_set_lost(&device->vk,
+                             "query %u not available after %u s",
+                             query_idx,
+                             (unsigned)PVR_WAIT_TIMEOUT);
 }
 
 #undef NSEC_PER_SEC

@@ -36,6 +36,7 @@
 #include "util/os_file.h"
 #include "util/timespec.h"
 #include "vk_alloc.h"
+#include "vk_device.h"
 #include "vk_log.h"
 #include "vk_sync.h"
 #include "vk_util.h"
@@ -160,6 +161,10 @@ static VkResult pvr_srv_sync_wait_many(struct vk_device *device,
                                        uint64_t abs_timeout_ns)
 {
    bool wait_any = !!(wait_flags & VK_SYNC_WAIT_ANY);
+   /* XCLIPSE: never block longer than this without asking the kernel whether the GPU was reset
+    * (vk_device::check_status), so a waiter cannot hang for ever on a lost device. */
+   const uint64_t check_interval_ns = 1000000000ull;
+   uint64_t next_check_ns = os_time_get_nano() + check_interval_ns;
 
    while (true) {
       bool have_unsignaled = false;
@@ -167,7 +172,8 @@ static VkResult pvr_srv_sync_wait_many(struct vk_device *device,
       for (uint32_t i = 0; i < wait_count; i++) {
          VkResult result =
             pvr_srv_sync_get_status(waits[i].sync,
-                                    wait_any ? 0 : abs_timeout_ns);
+                                    wait_any ? 0 :
+                                    MIN2(abs_timeout_ns, next_check_ns));
 
          if (result != VK_TIMEOUT && (wait_any || result != VK_SUCCESS))
             return result;
@@ -178,12 +184,19 @@ static VkResult pvr_srv_sync_wait_many(struct vk_device *device,
       if (!have_unsignaled)
          break;
 
-      if (os_time_get_nano() >= abs_timeout_ns)
+      const uint64_t now_ns = os_time_get_nano();
+
+      if (now_ns >= abs_timeout_ns)
          return VK_TIMEOUT;
 
-      /* TODO: Use pvrsrvkm global events to stop busy waiting and for a bonus
-       * catch device loss.
-       */
+      if (now_ns >= next_check_ns) {
+         VkResult status = vk_device_check_status(device);
+         if (status != VK_SUCCESS)
+            return status;
+         next_check_ns = now_ns + check_interval_ns;
+      }
+
+      /* TODO: Use pvrsrvkm global events to stop busy waiting. */
       sched_yield();
    }
 
