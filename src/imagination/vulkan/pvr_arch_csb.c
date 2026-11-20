@@ -299,6 +299,34 @@ void pvr_arch_csb_emit_link(struct pvr_csb *csb, pvr_dev_addr_t addr, bool ret)
 }
 
 /**
+ * \brief Replaces two dwords of a finished graphics control stream with a
+ * STREAM_LINK to another stream.
+ *
+ * XCLIPSE: PVR_DEBUG=rpmerge. A link is two dwords, as is the PPP state update
+ * (VDMCTRL_PPP_STATE0 and 1) that ends every render job's stream, so the end of
+ * one job's stream can be turned into the way to the next job's, and the first
+ * job's end-of-render state and terminate are never reached. Must only be used
+ * before the stream is kicked.
+ *
+ * \param[in] words Host address of the two dwords to replace.
+ * \param[in] addr  Device address of the stream to continue with.
+ */
+void pvr_arch_csb_replace_with_link(uint32_t *words, pvr_dev_addr_t addr)
+{
+   assert(pvr_csb_unpack(&words[0], VDMCTRL_PPP_STATE0).block_type ==
+          ROGUE_VDMCTRL_BLOCK_TYPE_PPP_STATE_UPDATE);
+
+   pvr_csb_pack (&words[0], VDMCTRL_STREAM_LINK0, link) {
+      link.link_addrmsb = addr;
+      link.with_return = false;
+   }
+
+   pvr_csb_pack (&words[1], VDMCTRL_STREAM_LINK1, link) {
+      link.link_addrlsb = addr;
+   }
+}
+
+/**
  * \brief Adds VDMCTRL_STREAM_RETURN dword into the control stream pointed by
  * csb object. Given a VDMCTRL_STREAM_RETURN marks the end of the sub control
  * stream, we return the status of the control stream as well.

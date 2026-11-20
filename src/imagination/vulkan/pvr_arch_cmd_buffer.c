@@ -40,6 +40,7 @@
 #include "pvr_common.h"
 #include "pvr_csb.h"
 #include "pvr_csb_enum_helpers.h"
+#include "pvr_debug.h"
 #include "pvr_descriptor_set.h"
 #include "pvr_device.h"
 #include "pvr_device_info.h"
@@ -539,7 +540,8 @@ static void pvr_cmd_buffer_update_barriers(struct pvr_cmd_buffer *cmd_buffer,
 static VkResult
 pvr_cmd_buffer_upload_tables(struct pvr_device *device,
                              struct pvr_cmd_buffer *cmd_buffer,
-                             struct pvr_sub_cmd_gfx *const sub_cmd)
+                             struct pvr_sub_cmd_gfx *const sub_cmd,
+                             bool keep_tables)
 {
    const uint32_t cache_line_size =
       pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
@@ -570,8 +572,11 @@ pvr_cmd_buffer_upload_tables(struct pvr_device *device,
          goto err_free_depth_bias_bo;
    }
 
-   util_dynarray_clear(&cmd_buffer->depth_bias_array);
-   util_dynarray_clear(&cmd_buffer->scissor_array);
+   /* XCLIPSE: PVR_DEBUG=rpmerge keeps the tables for the next pass to extend. */
+   if (!keep_tables) {
+      util_dynarray_clear(&cmd_buffer->depth_bias_array);
+      util_dynarray_clear(&cmd_buffer->scissor_array);
+   }
 
    return VK_SUCCESS;
 
@@ -2933,6 +2938,208 @@ static VkResult
 pvr_insert_invisible_obj(struct pvr_cmd_buffer *const cmd_buffer,
                          struct pvr_sub_cmd_gfx *const sub_cmd);
 
+/* XCLIPSE: PVR_DEBUG=rpmerge. Consecutive render passes of one VkRenderPass over one framebuffer
+ * run as one render job (the GLES driver does this; one job per pass costs 0.2 ms of firmware and
+ * hand-over time each, rpls micro). A pass is merged into the one before it only when all of the
+ * following hold; anything else keeps one job per pass.
+ *
+ * Same pass, render state, render area and image views: the load and store setup, the PBE emit
+ * words, the EOT and background programs, the ZLS setup and the dataset are then the same by
+ * construction. One subpass, no resolve, no multiview, no input attachment, one sample, one layer:
+ * nothing is read back from, or stored for, anywhere but the job's own tile.
+ * Load ops LOAD (always for depth and stencil) or DONT_CARE for colour, store ops STORE or
+ * DONT_CARE, never CLEAR or NONE: the second pass finds the first pass's result on the tile, which
+ * is what it would have loaded from memory (LOAD) or does not care about (DONT_CARE); the first
+ * pass's store is dropped and the last pass's stays, so an attachment is stored if and only if the
+ * unmerged passes ended with it stored. A CLEAR would have to happen in the middle of the job.
+ * No fragment shader with side effects, atomics or depth feedback, no query, no transform
+ * feedback, no secondary command buffer, no split from a mid-pass barrier: a tile of the second
+ * pass runs before the first pass has finished the next tile, which only attachments tolerate.
+ * No other sub command between the two, so no barrier, event, copy or dispatch is reordered.
+ * Same job state: the depth/stencil load and store decisions, z-only, the background tag and the
+ * tile limit are equal, so the first pass's job is the merged job.
+ */
+static bool pvr_rpm_store_op_ok(VkAttachmentStoreOp op)
+{
+   return op == VK_ATTACHMENT_STORE_OP_STORE ||
+          op == VK_ATTACHMENT_STORE_OP_DONT_CARE;
+}
+
+static bool pvr_rpm_pass_ok(const struct pvr_cmd_buffer *cmd_buffer)
+{
+   const struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+   const struct pvr_render_pass_info *info = &state->render_pass_info;
+   const struct pvr_render_pass *pass = info->pass;
+   const struct pvr_renderpass_hwsetup_render *hw_render;
+   const struct pvr_render_subpass *subpass;
+
+   if (cmd_buffer->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || !pass ||
+       info->dynamic_render || state->vis_test_enabled ||
+       state->xfb_state.is_active) {
+      return false;
+   }
+
+   if (pass->subpass_count != 1 || pass->hw_setup->render_count != 1 ||
+       pass->multiview_enabled ||
+       pass->attachment_count > PVR_RPM_MAX_ATTACHMENTS ||
+       info->rstate->layers != 1) {
+      return false;
+   }
+
+   hw_render = &pass->hw_setup->renders[0];
+   subpass = &pass->subpasses[0];
+
+   if (subpass->input_count ||
+       subpass->depth_stencil_resolve_attachment != VK_ATTACHMENT_UNUSED ||
+       hw_render->depth_resolve_mode || hw_render->stencil_resolve_mode ||
+       hw_render->sample_count != 1 ||
+       pvr_arch_get_hw_subpass(pass, 0)->load_op) {
+      return false;
+   }
+
+   for (uint32_t i = 0; i < subpass->color_count; i++) {
+      if (subpass->resolve_attachments &&
+          subpass->resolve_attachments[i] != VK_ATTACHMENT_UNUSED) {
+         return false;
+      }
+   }
+
+   for (uint32_t i = 0; i < hw_render->eot_surface_count; i++) {
+      if (hw_render->eot_surfaces[i].need_resolve)
+         return false;
+   }
+
+   for (uint32_t i = 0; i < pass->attachment_count; i++) {
+      const struct pvr_render_pass_attachment *a = &pass->attachments[i];
+
+      if (a->sample_count != 1)
+         return false;
+
+      if (a->aspects &
+          ~(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+         if ((a->load_op != VK_ATTACHMENT_LOAD_OP_LOAD &&
+              a->load_op != VK_ATTACHMENT_LOAD_OP_DONT_CARE) ||
+             !pvr_rpm_store_op_ok(a->store_op)) {
+            return false;
+         }
+      }
+
+      if ((a->aspects & VK_IMAGE_ASPECT_DEPTH_BIT) &&
+          (a->load_op != VK_ATTACHMENT_LOAD_OP_LOAD ||
+           !pvr_rpm_store_op_ok(a->store_op))) {
+         return false;
+      }
+
+      if ((a->aspects & VK_IMAGE_ASPECT_STENCIL_BIT) &&
+          (a->stencil_load_op != VK_ATTACHMENT_LOAD_OP_LOAD ||
+           !pvr_rpm_store_op_ok(a->stencil_store_op))) {
+         return false;
+      }
+   }
+
+   return true;
+}
+
+static bool pvr_rpm_sub_cmd_ok(const struct pvr_sub_cmd *sub_cmd)
+{
+   const struct pvr_sub_cmd_gfx *gfx = &sub_cmd->gfx;
+
+   return !gfx->geom_only && !sub_cmd->is_dynamic_render &&
+          !sub_cmd->is_suspend && !sub_cmd->is_resume && !gfx->rpm.no_merge &&
+          !gfx->query_pool && !gfx->has_query && !gfx->barrier_store &&
+          !gfx->barrier_load && !gfx->wait_on_previous_transfer &&
+          !gfx->frag_uses_atomic_ops && !gfx->frag_has_side_effects &&
+          !gfx->has_depth_feedback && !gfx->frag_uses_texture_rw &&
+          !gfx->vertex_uses_texture_rw && !gfx->disable_compute_overlap &&
+          !gfx->view_index_wanted && !gfx->multiview_enabled &&
+          !gfx->terminate_ctrl_stream &&
+          util_dynarray_num_elements(&gfx->unbound_deferred_clears, char) ==
+             0 &&
+          util_dynarray_num_elements(&gfx->sec_query_indices, char) == 0;
+}
+
+/* The job-level decisions made from what the draws did (not from the pass): equal for the two
+ * passes, so the first pass's job is also the second's.
+ */
+static bool pvr_rpm_jobs_match(const struct pvr_render_job *a,
+                               const struct pvr_render_job *b)
+{
+   return a->run_frag == b->run_frag &&
+          a->geometry_terminate == b->geometry_terminate &&
+          !a->frag_uses_atomic_ops && !b->frag_uses_atomic_ops &&
+          !a->disable_compute_overlap && !b->disable_compute_overlap &&
+          !a->get_vis_results && !b->get_vis_results &&
+          a->enable_bg_tag == b->enable_bg_tag &&
+          a->process_empty_tiles == b->process_empty_tiles &&
+          a->has_depth_attachment == b->has_depth_attachment &&
+          a->has_stencil_attachment == b->has_stencil_attachment &&
+          a->requires_spm_scratch_buffer == b->requires_spm_scratch_buffer &&
+          a->disable_pixel_merging == b->disable_pixel_merging &&
+          a->z_only_render == b->z_only_render &&
+          a->ds.load.d == b->ds.load.d && a->ds.load.s == b->ds.load.s &&
+          a->ds.store.d == b->ds.store.d && a->ds.store.s == b->ds.store.s &&
+          !a->ds.has_alignment_transfers && !b->ds.has_alignment_transfers &&
+          a->ds.iview == b->ds.iview && a->ds.addr.addr == b->ds.addr.addr &&
+          a->samples == b->samples &&
+          a->pixel_output_width == b->pixel_output_width &&
+          a->max_tiles_in_flight == b->max_tiles_in_flight &&
+          a->view_state.rt_datasets == b->view_state.rt_datasets;
+}
+
+/* Called when a graphics sub command has been finished, its stream terminated and its job set up:
+ * open it for the next pass and, if the sub command before it is open and the same pass over the
+ * same framebuffer, fold it into that one.
+ */
+static void pvr_rpm_end(struct pvr_cmd_buffer *cmd_buffer,
+                        struct pvr_sub_cmd *sub_cmd)
+{
+   const struct pvr_render_pass_info *info = &cmd_buffer->state.render_pass_info;
+   struct pvr_sub_cmd_gfx *gfx = &sub_cmd->gfx;
+   struct pvr_sub_cmd *prev = NULL;
+   struct pvr_sub_cmd_gfx *head;
+
+   gfx->rpm.pass = info->pass;
+   gfx->rpm.rstate = info->rstate;
+   gfx->rpm.area = info->render_area;
+   gfx->rpm.attachment_count = info->pass->attachment_count;
+   for (uint32_t i = 0; i < gfx->rpm.attachment_count; i++)
+      gfx->rpm.attachments[i] = info->attachments[i];
+   gfx->rpm.open = true;
+
+   if (sub_cmd->link.prev != &cmd_buffer->sub_cmds)
+      prev = list_entry(sub_cmd->link.prev, struct pvr_sub_cmd, link);
+
+   if (!prev || !prev->owned || prev->type != PVR_SUB_CMD_TYPE_GRAPHICS ||
+       !prev->gfx.rpm.open) {
+      return;
+   }
+
+   head = prev->gfx.rpm.merged ? prev->gfx.rpm.head : &prev->gfx;
+
+   if (head->rpm.pass != gfx->rpm.pass || head->rpm.rstate != gfx->rpm.rstate ||
+       memcmp(&head->rpm.area, &gfx->rpm.area, sizeof(gfx->rpm.area)) ||
+       head->rpm.attachment_count != gfx->rpm.attachment_count ||
+       memcmp(head->rpm.attachments,
+              gfx->rpm.attachments,
+              gfx->rpm.attachment_count * sizeof(gfx->rpm.attachments[0])) ||
+       !pvr_rpm_jobs_match(&head->job, &gfx->job)) {
+      return;
+   }
+
+   /* Skip prev's end-of-render state and terminate: its stream goes on with this one's. */
+   pvr_arch_csb_replace_with_link(prev->gfx.rpm.splice,
+                                  pvr_csb_get_start_address(&gfx->control_stream));
+
+   /* This pass's tables hold the first pass's entries as a prefix, so its indices stay valid. */
+   head->job.depth_bias_table_addr = gfx->job.depth_bias_table_addr;
+   head->job.scissor_table_addr = gfx->job.scissor_table_addr;
+   head->job.max_shared_registers =
+      MAX2(head->job.max_shared_registers, gfx->job.max_shared_registers);
+
+   gfx->rpm.merged = true;
+   gfx->rpm.head = head;
+}
+
 VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
 {
    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
@@ -3025,7 +3232,15 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
        * instead of here.
        */
 
-      result = pvr_cmd_buffer_upload_tables(device, cmd_buffer, gfx_sub_cmd);
+      /* XCLIPSE: PVR_DEBUG=rpmerge, see pvr_rpm_pass_ok(). */
+      const bool rpm_open = PVR_IS_DEBUG_SET(RPMERGE) &&
+                            pvr_rpm_pass_ok(cmd_buffer) &&
+                            pvr_rpm_sub_cmd_ok(sub_cmd);
+
+      result = pvr_cmd_buffer_upload_tables(device,
+                                            cmd_buffer,
+                                            gfx_sub_cmd,
+                                            rpm_open);
       if (result != VK_SUCCESS)
          return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
 
@@ -3034,6 +3249,12 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
                                              gfx_sub_cmd->geom_only);
       if (result != VK_SUCCESS)
          return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+
+      /* XCLIPSE: the update just emitted is the last two dwords, kept together by the relocation
+       * mark. It points at the render's terminate state, which a merged job must reach only once.
+       */
+      if (rpm_open)
+         gfx_sub_cmd->rpm.splice = (uint32_t *)gfx_sub_cmd->control_stream.next - 2;
 
       result = pvr_arch_csb_emit_terminate(&gfx_sub_cmd->control_stream);
       if (result != VK_SUCCESS)
@@ -3066,6 +3287,9 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
          if (result != VK_SUCCESS)
             return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
       }
+
+      if (rpm_open)
+         pvr_rpm_end(cmd_buffer, sub_cmd);
 
       break;
    }
@@ -3264,6 +3488,35 @@ pvr_cmd_buffer_in_render_pass(const struct pvr_cmd_buffer *const cmd_buffer)
    return rp_info->pass || rp_info->dynamic_render;
 }
 
+/* A new graphics sub command: if the one before it is open it may be merged into that one, so
+ * keep the tables it left and force this sub command to add its own scissor and depth bias
+ * entries after them. Otherwise nothing is left over from before.
+ */
+static void pvr_rpm_start(struct pvr_cmd_buffer *cmd_buffer)
+{
+   struct vk_dynamic_graphics_state *const dynamic_state =
+      &cmd_buffer->vk.dynamic_graphics_state;
+   bool keep = false;
+
+   if (!list_is_empty(&cmd_buffer->sub_cmds) &&
+       pvr_cmd_buffer_in_render_pass(cmd_buffer)) {
+      const struct pvr_sub_cmd *prev =
+         list_last_entry(&cmd_buffer->sub_cmds, struct pvr_sub_cmd, link);
+
+      keep = prev->owned && prev->type == PVR_SUB_CMD_TYPE_GRAPHICS &&
+             prev->gfx.rpm.open;
+   }
+
+   if (keep) {
+      BITSET_SET(dynamic_state->dirty, MESA_VK_DYNAMIC_RS_DEPTH_BIAS_FACTORS);
+      /* An all-ones scissor (xmin = xmax = 65535) cannot be a real one. */
+      cmd_buffer->scissor_words = (struct pvr_scissor_words){ ~0u, ~0u };
+   } else {
+      util_dynarray_clear(&cmd_buffer->depth_bias_array);
+      util_dynarray_clear(&cmd_buffer->scissor_array);
+   }
+}
+
 VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
                                            enum pvr_sub_cmd_type type)
 {
@@ -3384,6 +3637,9 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
    default:
       UNREACHABLE("Unsupported sub-command type");
    }
+
+   if (type == PVR_SUB_CMD_TYPE_GRAPHICS && PVR_IS_DEBUG_SET(RPMERGE))
+      pvr_rpm_start(cmd_buffer);
 
    list_addtail(&sub_cmd->link, &cmd_buffer->sub_cmds);
    state->current_sub_cmd = sub_cmd;
@@ -10637,6 +10893,10 @@ void PVR_PER_ARCH(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
 
    if (state->current_sub_cmd &&
        state->current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS) {
+      /* XCLIPSE: PVR_DEBUG=rpmerge does not merge a pass that runs secondary command buffers. */
+      if (PVR_IS_DEBUG_SET(RPMERGE))
+         state->current_sub_cmd->gfx.rpm.no_merge = true;
+
       for (uint32_t i = 0; i < commandBufferCount; i++) {
          VK_FROM_HANDLE(pvr_cmd_buffer, sec_cmd_buffer, pCommandBuffers[i]);
 

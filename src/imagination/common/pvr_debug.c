@@ -42,6 +42,8 @@ static const struct debug_named_value debug_control[] = {
 "CPU-wait for the previous submit at the start of vkQueueSubmit (old default)." },
 /* XCLIPSE: no drain is the default; "nodrain" stays so older scripts parse. */
 { "nodrain", 0, "No effect (not draining is the default)." },
+   { "rpmerge", PVR_DEBUG_RPMERGE,
+     "Run consecutive render passes of one render pass object over the same framebuffer as one render job when that is provably safe." },
    DEBUG_NAMED_VALUE_END
 };
 /* clang-format on */

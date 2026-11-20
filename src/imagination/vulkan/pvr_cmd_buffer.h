@@ -144,6 +144,9 @@ struct pvr_dynamic_render_info {
    struct pvr_renderpass_hwsetup_render hw_render;
 };
 
+/* XCLIPSE: PVR_DEBUG=rpmerge merges passes with at most this many attachments. */
+#define PVR_RPM_MAX_ATTACHMENTS 16
+
 struct pvr_sub_cmd_gfx {
    struct pvr_dynamic_render_info *dr_info;
    struct pvr_renderpass_hwsetup_render *hw_render;
@@ -231,6 +234,35 @@ struct pvr_sub_cmd_gfx {
 
    /* Recorded deferred RTA clears for secondary command buffers */
    struct util_dynarray unbound_deferred_clears;
+
+   /* XCLIPSE: PVR_DEBUG=rpmerge. Zero (and never read) unless the option is set. A render pass that
+    * ends as the same pass over the same framebuffer as the one before it, with nothing recorded in
+    * between, runs as one job: the earlier sub command's control stream links to this one's and this
+    * sub command is not kicked.
+    */
+   struct {
+      /* This sub command may absorb the next render pass, and its scissor and depth bias tables
+       * are kept for it to extend.
+       */
+      bool open;
+      /* The draws of this sub command run in head's job. The queue does not kick it. */
+      bool merged;
+      /* ExecuteCommands ran in this sub command. */
+      bool no_merge;
+      struct pvr_sub_cmd_gfx *head;
+      /* The two dwords of the PPP state update that ends the render (the terminate state), replaced
+       * by a link when a pass is appended.
+       */
+      uint32_t *splice;
+      /* What both passes must share: the render pass, the render state, the render area and the
+       * image views.
+       */
+      const struct pvr_render_pass *pass;
+      const struct pvr_render_state *rstate;
+      VkRect2D area;
+      uint32_t attachment_count;
+      const struct pvr_image_view *attachments[PVR_RPM_MAX_ATTACHMENTS];
+   } rpm;
 };
 
 struct pvr_sub_cmd_compute {

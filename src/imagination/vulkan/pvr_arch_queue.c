@@ -779,6 +779,14 @@ static VkResult pvr_process_cmd_buffer(struct pvr_device *device,
                              link) {
       switch (sub_cmd->type) {
       case PVR_SUB_CMD_TYPE_GRAPHICS: {
+         /* XCLIPSE: PVR_DEBUG=rpmerge. This pass's draws run in the job of the pass
+          * it was merged into, whose control stream links to this one's.
+          */
+         if (sub_cmd->gfx.rpm.merged) {
+            result = VK_SUCCESS;
+            break;
+         }
+
          /* If the fragment job utilizes queries, for data integrity
           * it needs to wait for the query to be processed.
           */

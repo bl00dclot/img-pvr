@@ -280,6 +280,10 @@ VkResult PVR_PER_ARCH(csb_emit_terminate)(struct pvr_csb *csb);
 
 #   define pvr_arch_csb_emit_terminate PVR_PER_ARCH(csb_emit_terminate)
 
+void PVR_PER_ARCH(csb_replace_with_link)(uint32_t *words, pvr_dev_addr_t addr);
+
+#   define pvr_arch_csb_replace_with_link PVR_PER_ARCH(csb_replace_with_link)
+
 #endif /* PVR_PER_ARCH */
 
 #ifdef PVR_BUILD_ARCH_ROGUE
