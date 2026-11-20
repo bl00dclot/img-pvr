@@ -708,7 +708,10 @@ static bool pvr_physical_device_get_properties(
       .maxDescriptorSetSamplers = 3U * 16U,
       .maxDescriptorSetUniformBuffers = 3U * 12U,
       .maxDescriptorSetUniformBuffersDynamic = 8U,
-      .maxDescriptorSetStorageBuffers = 3U * 4U,
+      /* XCLIPSE: Android Baseline 2021 needs 24. Buffer descriptors live in
+       * set memory; the only per-set cap is PVR_MAX_DESCRIPTORS_PER_SET.
+       */
+      .maxDescriptorSetStorageBuffers = 3U * 8U,
       .maxDescriptorSetStorageBuffersDynamic = 4U,
       .maxDescriptorSetSampledImages = 3U * 16U,
       .maxDescriptorSetStorageImages = 3U * 4U,
@@ -744,7 +747,11 @@ static bool pvr_physical_device_get_properties(
       .maxFragmentInputComponents = 64U,
       .maxFragmentOutputAttachments = 4U,
       .maxFragmentDualSrcAttachments = 0U, /* Requires dualSrcBlend */
-      .maxFragmentCombinedOutputResources = 4U,
+      /* XCLIPSE: Android Baseline 2021 needs 8; the per-resource limits
+       * already allow 4 colour attachments plus 4 storage images. Not
+       * enforced anywhere in the driver.
+       */
+      .maxFragmentCombinedOutputResources = 8U,
 
       /* Compute Shader Limits */
       .maxComputeSharedMemorySize = 16U * 1024U,
