@@ -256,8 +256,12 @@ VkResult pvr_arch_pack_tex_state(struct pvr_device *device,
          if (info->flags & PVR_TEXFLAGS_BUFFER)
             word1.mipmaps_present = false;
 
-         if (PVR_HAS_FEATURE(dev_info, tpu_image_state_v2) &&
-             vk_format_is_compressed(info->format))
+         /* XCLIPSE: V1 cores (GE8320) need this bit 54 as well; V1 names it
+          * frame_buffer_compression_addressing_mode. Without it the TPU reads
+          * block-compressed data as raw bytes and over-reads the image (B2).
+          * The vendor GLES driver sets it for ETC2 on GE8320.
+          */
+         if (vk_format_is_compressed(info->format))
             word1.tpu_image_state_v2_compression_mode =
                ROGUE_TEXSTATE_COMPRESSION_MODE_TPU;
       }
@@ -298,8 +302,12 @@ VkResult pvr_arch_pack_tex_state(struct pvr_device *device,
          if (vk_format_is_alpha_on_msb(info->format))
             word1.alpha_msb = true;
 
-         if (PVR_HAS_FEATURE(dev_info, tpu_image_state_v2) &&
-             vk_format_is_compressed(info->format))
+         /* XCLIPSE: V1 cores (GE8320) need this bit 54 as well; V1 names it
+          * frame_buffer_compression_addressing_mode. Without it the TPU reads
+          * block-compressed data as raw bytes and over-reads the image (B2).
+          * The vendor GLES driver sets it for ETC2 on GE8320.
+          */
+         if (vk_format_is_compressed(info->format))
             word1.tpu_image_state_v2_compression_mode =
                ROGUE_TEXSTATE_COMPRESSION_MODE_TPU;
       }
