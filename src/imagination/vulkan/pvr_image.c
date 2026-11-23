@@ -153,6 +153,22 @@ static void pvr_image_plane_setup_mip_levels(struct pvr_image *image, uint8_t i)
    VkExtent3D extent =
       vk_image_extent_to_elements(&image->vk, plane->physical_extent);
 
+   /* XCLIPSE: the TPU gives each twiddled level a power-of-two footprint in
+    * elements, rounded up from the element count of the image's own extent.
+    * For block sizes that are not powers of two that differs from the
+    * element count of the padded texel extent (ASTC 5x5, height 131: 27
+    * blocks, so 32; not 256 / 5 = 52, so 64), and from its power-of-two
+    * rounding (ASTC 5x4 at 128 texels: 26 blocks, so 32). Halving a power of
+    * two below stays exact for every level.
+    */
+   if (image->memlayout != PVR_MEMLAYOUT_LINEAR &&
+       vk_format_is_block_compressed(plane_format)) {
+      extent = vk_image_extent_to_elements(&image->vk, image->vk.extent);
+      extent.width = util_next_power_of_two(extent.width);
+      extent.height = util_next_power_of_two(extent.height);
+      extent.depth = util_next_power_of_two(extent.depth);
+   }
+
    assert(image->vk.mip_levels <= ARRAY_SIZE(plane->mip_levels));
 
    plane->layer_size = 0;
