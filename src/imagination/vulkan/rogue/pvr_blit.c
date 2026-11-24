@@ -1173,9 +1173,12 @@ pvr_copy_image_to_buffer_region_format(struct pvr_cmd_buffer *const cmd_buffer,
        * control stream faults the IPF on the DDK 1.11 firmware. Write such
        * buffers one row at a time instead; a single row takes any stride.
        */
+      /* XCLIPSE: compressed formats included. Rects, stride and height are
+       * already in block units (pvr_setup_buffer_surface), so one block row
+       * per job is the same shape as one texel row.
+       */
       const bool split_rows = (dst_surface.stride & 1U) &&
-                              dst_rect.extent.height > 1U &&
-                              !util_format_is_compressed(pformat);
+                              dst_rect.extent.height > 1U;
       const uint32_t rows = split_rows ? dst_rect.extent.height : 1U;
       const uint32_t row_size =
          dst_surface.stride * vk_format_get_blocksize(dst_format);

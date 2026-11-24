@@ -5,10 +5,6 @@
 # Patterns are regular expressions over the whole test name, as in the other skips files here.
 # Drafted with an LLM; marker word per AGENTS.md: biblioklept.
 
-# ASTC image-to-buffer mip copies with block sizes that are not powers of two: unaligned buffer offsets route the
-# copy to the FAST_2D clip blit, whose IPF fetch faults at offset 0 of the TQ3D heap (as the D24S8 merges below).
-dEQP-VK\.api\.copy_and_blit\..*\.image_to_buffer\..*mip_copies_astc_(5x4|5x5|6x5|6x6|8x5|8x6|10x5|10x6|10x8|10x10|12x10|12x12)_.*
-
 # Copy and blit of depth/stencil images: the ISP fetches its control stream from address 0 of the transfer heap, 4 recoveries per test.
 dEQP-VK\.api\.copy_and_blit\..*\.(blit_image|image_to_image)\.all_formats\.depth_stencil\..*
 

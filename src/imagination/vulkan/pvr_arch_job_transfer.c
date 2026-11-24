@@ -54,6 +54,16 @@
 #include "vk_sync.h"
 
 #define PVR_TRANSFER_MAX_PASSES 10U
+
+/* XCLIPSE: the DDK 1.13 firmware faults every FAST_2D job, so custom mappings are
+ * split into one FAST_SCALE pass per mapping (max 6 mappings, so 10 passes are
+ * enough). Upstream behaviour (clip blit, 3 rects, merging) is kept otherwise.
+ */
+#if PVR_SRV_DDK == 113
+#define PVR_XCLIPSE_ONE_MAPPING_PER_PASS true
+#else
+#define PVR_XCLIPSE_ONE_MAPPING_PER_PASS false
+#endif
 #define PVR_TRANSFER_MAX_CLIP_RECTS 4U
 #define PVR_TRANSFER_MAX_PREPARES_PER_SUBMIT 16U
 #define PVR_TRANSFER_MAX_CUSTOM_RECTS 3U
@@ -5071,8 +5081,11 @@ pvr_map_clip_rects(struct pvr_transfer_custom_mapping *custom_mapping)
             VkRect2D *clip_rects = pass->clip_rects;
             bool merged = false;
 
-            /* Try merge adjacent clip rects. */
-            for (uint32_t k = 0U; k < pass->clip_rects_count; k++) {
+            /* Try merge adjacent clip rects. XCLIPSE: DDK 1.13 never merges, a
+             * pass holds exactly one mapping so FAST_SCALE can run it.
+             */
+            for (uint32_t k = 0U; k < pass->clip_rects_count &&
+                                  !PVR_XCLIPSE_ONE_MAPPING_PER_PASS; k++) {
                if (clip_rects[k].offset.y == mappings[j].dst_rect.offset.y &&
                    clip_rects[k].extent.height ==
                       mappings[j].dst_rect.extent.height &&
@@ -5700,7 +5713,10 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
    }
 
    if (pass_idx == 0U) {
-      pvr_get_custom_mapping(dev_info, active_cmd, 3U, &state->custom_mapping);
+      pvr_get_custom_mapping(dev_info,
+                             active_cmd,
+                             PVR_XCLIPSE_ONE_MAPPING_PER_PASS ? 1U : 3U,
+                             &state->custom_mapping);
 
       if (state->custom_mapping.texel_extend_src > 1U)
          state->custom_mapping.texel_extend_dst = 1U;
