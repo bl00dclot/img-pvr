@@ -1,0 +1,18 @@
+#version 450
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) buffer B { float d[]; };
+layout(push_constant) uniform PC { int n; };
+void main() {
+  uint g = gl_GlobalInvocationID.x;
+  float x0 = d[g];
+  float x1 = x0 + 0.10;
+  float x2 = x0 + 0.20;
+  float x3 = x0 + 0.30;
+  for (int i = 0; i < n; i++) {
+    x0 = fma(x0, 0.9999, 0.0001);
+    x1 = fma(x1, 0.9998, 0.0002);
+    x2 = fma(x2, 0.9997, 0.0003);
+    x3 = fma(x3, 0.9996, 0.0004);
+  }
+  d[g] = x0 + x1 + x2 + x3;
+}

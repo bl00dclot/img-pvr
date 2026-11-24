@@ -27,3 +27,7 @@ bench/ubox  bench:vert.vert  bench:ubox.frag
 # alufloor (board 6): score6's T6 shaders (texelFetch coordinates, literals)
 probe/t6fp    probe:fs.vert      probe:t6fp.frag
 probe/t6smp   probe:t6smp.vert   probe:t6smp.frag
+# uloop (board 8): compute loops (-c: the last shader is a compute shader, no vs); malu* = the alu micro as a compute loop (n fmads per iteration), occ16 = 16 live values in a fragment loop
+stats/malu1   -  stats:malu1.comp  -c
+stats/malu4   -  stats:malu4.comp  -c
+stats/occ16   bench:vert.vert  stats:occ16.frag

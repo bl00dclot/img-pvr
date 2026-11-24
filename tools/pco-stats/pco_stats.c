@@ -647,10 +647,85 @@ static void count_ops(const char *text, struct counts *c)
    }
 }
 
+static void pvr_alloc_cs_sysvals(pco_data *data, nir_shader *nir)
+{
+   BITSET_DECLARE(system_values_read, SYSTEM_VALUE_MAX);
+   BITSET_COPY(system_values_read, nir->info.system_values_read);
+
+   gl_system_value vtxin_sys_vals[] = {
+      SYSTEM_VALUE_LOCAL_INVOCATION_INDEX,
+   };
+
+   gl_system_value coeff_sys_vals[] = {
+      SYSTEM_VALUE_WORKGROUP_ID,
+      SYSTEM_VALUE_NUM_WORKGROUPS,
+   };
+
+   for (unsigned u = 0; u < ARRAY_SIZE(vtxin_sys_vals); ++u) {
+      if (BITSET_TEST(system_values_read, vtxin_sys_vals[u])) {
+         nir_intrinsic_op op =
+            nir_intrinsic_from_system_value(vtxin_sys_vals[u]);
+         unsigned dwords = nir_intrinsic_infos[op].dest_components;
+         assert(dwords > 0);
+
+         allocate_val(data->common.sys_vals,
+                      &data->common.vtxins,
+                      vtxin_sys_vals[u],
+                      dwords);
+
+         BITSET_CLEAR(system_values_read, vtxin_sys_vals[u]);
+      }
+   }
+
+   for (unsigned u = 0; u < ARRAY_SIZE(coeff_sys_vals); ++u) {
+      if (BITSET_TEST(system_values_read, coeff_sys_vals[u])) {
+         nir_intrinsic_op op =
+            nir_intrinsic_from_system_value(coeff_sys_vals[u]);
+         unsigned dwords = nir_intrinsic_infos[op].dest_components;
+         assert(dwords > 0);
+
+         if (dwords > 1 && data->common.coeffs & 1)
+            ++data->common.coeffs;
+
+         allocate_val(data->common.sys_vals,
+                      &data->common.coeffs,
+                      coeff_sys_vals[u],
+                      dwords);
+
+         BITSET_CLEAR(system_values_read, coeff_sys_vals[u]);
+      }
+   }
+
+   check_unused_sysvals(system_values_read);
+   assert(BITSET_IS_EMPTY(system_values_read));
+}
+
+static void pvr_alloc_cs_shmem(pco_data *data, nir_shader *nir)
+{
+   assert(!nir->info.cs.has_variable_shared_mem);
+
+   data->cs.zero_shmem = nir->info.zero_initialize_shared_memory;
+   data->cs.shmem.count = nir->info.shared_size;
+
+   if (data->cs.global_shmem) {
+      /* Reserve space for the shared memory buffer base address. */
+      data->cs.shmem.start = data->common.shareds;
+      data->common.shareds += 2;
+   } else {
+      /* Reserve space in coefficients for use as shared memory. */
+      data->cs.shmem.start = data->common.coeffs;
+
+      /* DWORD granularity. */
+      data->cs.shmem.count >>= 2;
+      data->common.coeffs += data->cs.shmem.count;
+   }
+}
+
+
 int main(int argc, char **argv)
 {
    unsigned fmt = 0;
-   bool robust = false, dump = false, blend = false;
+   bool robust = false, dump = false, blend = false, compute = false;
    unsigned nrt = 1;
    int i = 1;
    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
@@ -670,6 +745,8 @@ int main(int argc, char **argv)
             goto usage;
       } else if (!strcmp(argv[i], "-i")) {
          opt_inline_ubo = true;
+      } else if (!strcmp(argv[i], "-c")) {
+         compute = true;
       } else if (!strcmp(argv[i], "-d")) {
          dump = true;
       } else {
@@ -679,8 +756,8 @@ int main(int argc, char **argv)
    if (argc - i != 2 && argc - i != 3) {
 usage:
       fprintf(stderr,
-              "usage: pco_stats [-f rgba8|rgba16f|rgba32f] [-b] [-n rts] [-r] [-i] [-d] <name> <vs.spv|-> <fs.spv>\n"
-              "  one line per shader on stdout; -b src-alpha/one-minus-src-alpha blend on every attachment, -n number of identical colour attachments (1..4), -r robustBufferAccess, -i UBOs are inline uniform blocks, -d also print the IR to stderr\n");
+              "usage: pco_stats [-f rgba8|rgba16f|rgba32f] [-b] [-n rts] [-r] [-i] [-c] [-d] <name> <vs.spv|-> <fs.spv|cs.spv>\n"
+              "  one line per shader on stdout; -b src-alpha/one-minus-src-alpha blend on every attachment, -n number of identical colour attachments (1..4), -r robustBufferAccess, -i UBOs are inline uniform blocks, -c the last file is a compute shader (name cs, vs `-`), -d also print the IR to stderr\n");
       return 1;
    }
    const char *name = argv[i], *vs_path = argv[i + 1], *fs_path = argv[i + 2];
@@ -701,7 +778,10 @@ usage:
    pco_data data[MESA_SHADER_STAGES] = { 0 };
    if (strcmp(vs_path, "-"))
       nirs[MESA_SHADER_VERTEX] = load(vs_path, MESA_SHADER_VERTEX, mem_ctx);
-   nirs[MESA_SHADER_FRAGMENT] = load(fs_path, MESA_SHADER_FRAGMENT, mem_ctx);
+   if (compute)
+      nirs[MESA_SHADER_COMPUTE] = load(fs_path, MESA_SHADER_COMPUTE, mem_ctx);
+   else
+      nirs[MESA_SHADER_FRAGMENT] = load(fs_path, MESA_SHADER_FRAGMENT, mem_ctx);
 
    for (unsigned s = 0; s < MESA_SHADER_STAGES; s++) {
       if (!nirs[s])
@@ -714,7 +794,7 @@ usage:
    if (vs) {
       pco_link_nir(ctx, vs, fs, &data[MESA_SHADER_VERTEX], &data[MESA_SHADER_FRAGMENT]);
       pco_rev_link_nir(ctx, vs, fs);
-   } else {
+   } else if (fs) {
       /* XCLIPSE: the driver always has a vertex shader and so always runs pco_rev_link_nir on the
        * fragment shader; without one, FragCoord and PointCoord would keep their SPIR-V interpolation. */
       pco_rev_link_nir(ctx, NULL, fs);
@@ -782,6 +862,9 @@ usage:
          pvr_alloc_vs_sysvals(d, nir);
          pvr_alloc_vs_attribs(d, nir);
          pvr_alloc_vs_varyings(d, nir);
+      } else if (s == MESA_SHADER_COMPUTE) {
+         pvr_alloc_cs_sysvals(d, nir);
+         pvr_alloc_cs_shmem(d, nir);
       } else {
          pvr_alloc_fs_sysvals(d, nir);
          pvr_alloc_fs_varyings(d, nir);
@@ -831,7 +914,7 @@ usage:
       printf("%s %s code_size=%u igrps=%u main=%u bitwise=%u control=%u temps=%u vtxins=%u spills=%u scratch=%u loops=%u "
              "smp=%u smp_pplod=%u smp_f16=%u smp_raw=%u smp_bias=%u smp_grad=%u smp_replace=%u itrsmp=%u itr=%u ld=%u wdf=%u shareds=%u lits=%u\n",
              name,
-             s == MESA_SHADER_VERTEX ? "vs" : "fs",
+             s == MESA_SHADER_VERTEX ? "vs" : s == MESA_SHADER_COMPUTE ? "cs" : "fs",
              r->code_size, r->inst_group_count, r->main_inst_group_count, r->bitwise_inst_group_count,
              r->control_inst_group_count, r->temp_count, r->vtxin_count, r->spill_count, r->scratch_size,
              r->loop_count, c.smp, c.smp_pplod, c.smp_f16, c.smp_raw, c.smp_bias, c.smp_grad, c.smp_replace, c.itrsmp,
