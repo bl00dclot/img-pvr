@@ -31,3 +31,12 @@ probe/t6smp   probe:t6smp.vert   probe:t6smp.frag
 stats/malu1   -  stats:malu1.comp  -c
 stats/malu4   -  stats:malu4.comp  -c
 stats/occ16   bench:vert.vert  stats:occ16.frag
+stats/lp_cont   -  stats:lp_cont.comp  -c
+stats/lp_nest   -  stats:lp_nest.comp  -c
+stats/lp_div   -  stats:lp_div.comp  -c
+stats/lp_divbrk   -  stats:lp_divbrk.comp  -c
+stats/lp_inif   -  stats:lp_inif.comp  -c
+stats/lp_mem   -  stats:lp_mem.comp  -c
+stats/lp_call   -  stats:lp_call.comp  -c
+stats/lp_while   -  stats:lp_while.comp  -c
+stats/lp_smp   bench:vert.vert  stats:lp_smp.frag

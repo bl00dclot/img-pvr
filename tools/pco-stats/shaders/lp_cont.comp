@@ -1,0 +1,15 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer B { float d[]; };
+layout(push_constant) uniform PC { int n; int m; float k; };
+
+void main() {
+  uint g = gl_GlobalInvocationID.x; float x = d[g]; float y = 0.0;
+  for (int i = 0; i < n; i++) {
+    if (i == m) continue;
+    x = fma(x, 0.9999, 0.0001);
+    if ((i & 3) == 3) { y += x; if (y > k) break; }
+    y += 1.0;
+  }
+  d[g] = x + y;
+}
