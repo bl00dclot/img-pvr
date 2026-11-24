@@ -4855,6 +4855,7 @@ static void trans_loop(trans_ctx *tctx,
    loop->cf_node.flag = tctx->flag;
    loop->cf_node.parent = parent_cf_node;
    list_addtail(&loop->cf_node.link, cf_node_list);
+   loop->uniform = !nloop->divergent_break && !nloop->divergent_continue;
 
    assert(!nir_cf_list_is_empty_block(&nloop->body));
    assert(!nir_loop_has_continue_construct(nloop));

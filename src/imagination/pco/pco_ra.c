@@ -811,14 +811,29 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
 
    /* Extend lifetimes of vars in loops. */
    pco_foreach_loop_in_func (loop, func) {
-      pco_block *prologue_block =
-         pco_cf_node_as_block(pco_cf_node_head(&loop->prologue));
+      unsigned loop_start_index = ~0U;
+      unsigned loop_end_index = 0;
 
-      pco_block *epilogue_block =
-         pco_cf_node_as_block(pco_cf_node_tail(&loop->epilogue));
+      /* XCLIPSE: a plain loop (pco_cf.c) has no prologue, and its epilogue ends in an empty block: take the extent of
+       * the instructions of the loop. */
+      if (loop->plain) {
+         pco_foreach_instr_in_func (instr, func) {
+            for (pco_cf_node *n = &instr->parent_block->cf_node; n; n = n->parent) {
+               if (n != &loop->cf_node)
+                  continue;
 
-      unsigned loop_start_index = pco_first_instr(prologue_block)->index;
-      unsigned loop_end_index = pco_last_instr(epilogue_block)->index;
+               loop_start_index = MIN2(loop_start_index, instr->index);
+               loop_end_index = MAX2(loop_end_index, instr->index);
+               break;
+            }
+         }
+      } else {
+         pco_block *prologue_block = pco_cf_node_as_block(pco_cf_node_head(&loop->prologue));
+         pco_block *epilogue_block = pco_cf_node_as_block(pco_cf_node_tail(&loop->epilogue));
+
+         loop_start_index = pco_first_instr(prologue_block)->index;
+         loop_end_index = pco_last_instr(epilogue_block)->index;
+      }
 
       /* If a var is defined before a loop and stops being used during it,
        * extend its lifetime to the end of the loop.

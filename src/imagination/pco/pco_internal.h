@@ -95,6 +95,7 @@ enum pco_debug {
    PCO_DEBUG_NO_LAZYTOBJ = BITFIELD64_BIT(31),
    /* Board 8, lane uloop. */
    PCO_DEBUG_NO_CSCHECK = BITFIELD64_BIT(33),
+   PCO_DEBUG_NO_ULOOP = BITFIELD64_BIT(34),
    PCO_DEBUG_NO_DIVREG = BITFIELD64_BIT(35),
 };
 
@@ -357,6 +358,8 @@ typedef struct _pco_loop {
    struct list_head interlogue; /** List of pco_cf_nodes for loop interlogue. */
    struct list_head epilogue; /** List of pco_cf_nodes for loop epilogue. */
    unsigned index; /** Loop index. */
+   bool uniform; /** XCLIPSE: no divergent break/continue (NIR divergence analysis). */
+   bool plain; /** XCLIPSE: lowered to plain branches, no execution mask bookkeeping (pco_cf.c). */
 } pco_loop;
 
 #define VEC_USER_MULTI ((void *)(~0ULL))

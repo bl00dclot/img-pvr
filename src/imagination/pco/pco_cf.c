@@ -201,15 +201,17 @@ lower_if_pred_exec(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
  * whole path to the if is plain too: not in a loop (break/continue count emc nestings), not in a subroutine (called
  * from masked code), no parent that masks instances; and no break/continue/call/vote/loop in the bodies.
  * PCO_DEBUG=no_ubrplain (bit 32) restores the cndst form. */
-static bool plain_body_ok(struct list_head *body)
+static bool plain_body_ok(struct list_head *body, bool allow_jump)
 {
    list_for_each_entry (pco_cf_node, node, body, link) {
       switch (node->type) {
       case PCO_CF_NODE_TYPE_BLOCK: {
          pco_block *block = pco_cf_node_as_block(node);
          pco_foreach_instr_in_block (instr, block) {
-            if (instr->op == PCO_OP_BREAK || instr->op == PCO_OP_CONTINUE ||
-                instr->op == PCO_OP_CALL || instr->op == PCO_OP_VOTE)
+            if (instr->op == PCO_OP_CALL || instr->op == PCO_OP_VOTE)
+               return false;
+
+            if (!allow_jump && (instr->op == PCO_OP_BREAK || instr->op == PCO_OP_CONTINUE))
                return false;
          }
          break;
@@ -217,7 +219,7 @@ static bool plain_body_ok(struct list_head *body)
 
       case PCO_CF_NODE_TYPE_IF: {
          pco_if *pif = pco_cf_node_as_if(node);
-         if (!plain_body_ok(&pif->then_body) || !plain_body_ok(&pif->else_body))
+         if (!plain_body_ok(&pif->then_body, allow_jump) || !plain_body_ok(&pif->else_body, allow_jump))
             return false;
          break;
       }
@@ -234,9 +236,17 @@ static inline bool can_plain(pco_if *pif, pco_func *func, struct util_dynarray *
                              struct util_dynarray *loop_stack)
 {
    if (!pif->uniform_cond || PCO_DEBUG(NO_UBRPLAIN) || PCO_DEBUG(NO_PRED_CF) || PCO_DEBUG(NO_UBRANCH) ||
-       func->type != PCO_FUNC_TYPE_ENTRYPOINT || list_is_empty(&pif->then_body) ||
-       util_dynarray_num_elements(loop_stack, pco_loop *) != 0)
+       func->type != PCO_FUNC_TYPE_ENTRYPOINT || list_is_empty(&pif->then_body))
       return false;
+
+   /* XCLIPSE: uloop: loops that are plain themselves (pco_cf.c loop_can_plain) do not mask either, and
+    * break/continue in them are branches. */
+   bool in_plain_loop = false;
+   for (unsigned i = 0; i < util_dynarray_num_elements(loop_stack, pco_loop *); i++) {
+      if (!(*util_dynarray_element(loop_stack, pco_loop *, i))->plain)
+         return false;
+      in_plain_loop = true;
+   }
 
    for (unsigned i = 0; i < util_dynarray_num_elements(pif_stack, pco_if *); i++) {
       pco_if *parent = *util_dynarray_element(pif_stack, pco_if *, i);
@@ -244,7 +254,91 @@ static inline bool can_plain(pco_if *pif, pco_func *func, struct util_dynarray *
          return false;
    }
 
-   return plain_body_ok(&pif->then_body) && plain_body_ok(&pif->else_body);
+   return plain_body_ok(&pif->then_body, in_plain_loop) && plain_body_ok(&pif->else_body, in_plain_loop);
+}
+
+/* XCLIPSE: uloop: does a break/continue of this loop sit in the body (not in a nested loop)? */
+static bool body_has_jump(struct list_head *body)
+{
+   list_for_each_entry (pco_cf_node, node, body, link) {
+      if (node->type == PCO_CF_NODE_TYPE_BLOCK) {
+         pco_foreach_instr_in_block (instr, pco_cf_node_as_block(node)) {
+            if (instr->op == PCO_OP_BREAK || instr->op == PCO_OP_CONTINUE)
+               return true;
+         }
+      } else if (node->type == PCO_CF_NODE_TYPE_IF) {
+         pco_if *pif = pco_cf_node_as_if(node);
+         if (body_has_jump(&pif->then_body) || body_has_jump(&pif->else_body))
+            return true;
+      }
+   }
+
+   return false;
+}
+
+/* XCLIPSE: uloop: every if on the way to a break/continue must become a plain branch (uniform, bodies of blocks and ifs
+ * only). \param needs_emc set when the body holds ifs/loops that may mask (they need an initialised emc before the loop). */
+static bool loop_scan(struct list_head *body, bool *needs_emc)
+{
+   list_for_each_entry (pco_cf_node, node, body, link) {
+      switch (node->type) {
+      case PCO_CF_NODE_TYPE_BLOCK:
+         pco_foreach_instr_in_block (instr, pco_cf_node_as_block(node)) {
+            if (instr->op == PCO_OP_CALL || instr->op == PCO_OP_VOTE)
+               return false;
+         }
+         break;
+
+      case PCO_CF_NODE_TYPE_IF: {
+         pco_if *pif = pco_cf_node_as_if(node);
+         if (!loop_scan(&pif->then_body, needs_emc) || !loop_scan(&pif->else_body, needs_emc))
+            return false;
+
+         if (body_has_jump(&pif->then_body) || body_has_jump(&pif->else_body)) {
+            if (!pif->uniform_cond || list_is_empty(&pif->then_body) || !plain_body_ok(&pif->then_body, true) ||
+                !plain_body_ok(&pif->else_body, true))
+               return false;
+         } else {
+            *needs_emc = true;
+         }
+         break;
+      }
+
+      case PCO_CF_NODE_TYPE_LOOP:
+         *needs_emc = true;
+         break;
+
+      default:
+         return false;
+      }
+   }
+
+   return true;
+}
+
+/* XCLIPSE: uloop: a loop whose break/continue are all uniform (NIR divergence analysis) in an unmasked entrypoint
+ * needs no execution mask bookkeeping: the back edge is a plain `br`, break/continue are plain `br`s, behind plain
+ * ifs. Measured: the emc form is 13 of 15 groups per iteration in the compute alu micro (lanes/uloop.md).
+ * PCO_DEBUG=no_uloop (bit 34) restores the cndst/cndsm/cndend/cndlt form. */
+static bool loop_can_plain(pco_loop *loop, pco_func *func, struct util_dynarray *pif_stack,
+                           struct util_dynarray *loop_stack, bool *needs_emc)
+{
+   if (!loop->uniform || PCO_DEBUG(NO_ULOOP) || PCO_DEBUG(NO_PRED_CF) || PCO_DEBUG(NO_UBRANCH) ||
+       PCO_DEBUG(NO_UBRPLAIN) || func->type != PCO_FUNC_TYPE_ENTRYPOINT)
+      return false;
+
+   for (unsigned i = 0; i < util_dynarray_num_elements(pif_stack, pco_if *); i++) {
+      if (!(*util_dynarray_element(pif_stack, pco_if *, i))->plain)
+         return false;
+   }
+
+   for (unsigned i = 0; i < util_dynarray_num_elements(loop_stack, pco_loop *); i++) {
+      if (!(*util_dynarray_element(loop_stack, pco_loop *, i))->plain)
+         return false;
+   }
+
+   *needs_emc = false;
+   return loop_scan(&loop->body, needs_emc);
 }
 
 static inline void lower_if_plain(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
@@ -374,6 +468,27 @@ static inline void lower_if(pco_if *pif, pco_func *func)
    pif->cond = pco_ref_null();
 }
 
+static inline void lower_loop_plain(pco_loop *loop, pco_func *func, bool needs_emc)
+{
+   assert(list_is_empty(&loop->prologue));
+   assert(list_is_empty(&loop->interlogue));
+   assert(list_is_empty(&loop->epilogue));
+
+   /* The mask counter of masking ifs inside the loop has to be set before the loop: its first use may be skipped. */
+   if (needs_emc) {
+      pco_block *prologue = cf_section_create(func, &loop->cf_node, &loop->prologue, PCO_CF_NODE_FLAG_PROLOGUE);
+      pco_builder pb = pco_builder_create(func, pco_cursor_after_block(prologue));
+      pco_emc_ref(func, &pb);
+   }
+
+   /* Back edge, then the landing block of break. */
+   pco_block *epilogue = cf_section_create(func, &loop->cf_node, &loop->epilogue, PCO_CF_NODE_FLAG_EPILOGUE);
+   cf_section_create(func, &loop->cf_node, &loop->epilogue, PCO_CF_NODE_FLAG_EPILOGUE);
+
+   pco_builder b = pco_builder_create(func, pco_cursor_after_block(epilogue));
+   pco_br(&b, pco_cf_node_head(&loop->body));
+}
+
 static inline void lower_loop(pco_loop *loop, pco_func *func)
 {
    assert(list_is_empty(&loop->prologue));
@@ -453,6 +568,14 @@ static inline void lower_break_continue(pco_instr *instr,
                                         bool is_continue)
 {
    pco_builder b = pco_builder_create(func, pco_cursor_before_instr(instr));
+
+   if (loop->plain) {
+      assert(pco_instr_get_exec_cnd(instr) == PCO_EXEC_CND_E1_ZX);
+      pco_br(&b, is_continue ? pco_cf_node_head(&loop->body) : pco_cf_node_tail(&loop->epilogue));
+      pco_instr_delete(instr);
+      return;
+   }
+
    pco_ref emc = pco_emc_ref(func, &b);
    enum pco_exec_cnd exec_cnd = pco_instr_get_exec_cnd(instr);
 
@@ -544,13 +667,20 @@ static inline bool pco_lower_cf(pco_func *func)
       switch (cf_node->type) {
       case PCO_CF_NODE_TYPE_IF: {
          pco_if *pif = pco_cf_node_as_if(cf_node);
-         pif->pred_exec = can_pred_exec(pif);
+         /* XCLIPSE: uloop: break/continue of a plain loop are branches, so their ifs cannot be predicated. */
+         pco_loop *top_loop = util_dynarray_num_elements(&loop_stack, pco_loop *)
+                                 ? util_dynarray_top(&loop_stack, pco_loop *)
+                                 : NULL;
+         bool jump_if = top_loop && top_loop->plain &&
+                        (body_has_jump(&pif->then_body) || body_has_jump(&pif->else_body));
+         pif->pred_exec = !jump_if && can_pred_exec(pif);
          pif->plain = !pif->pred_exec && can_plain(pif, func, &pif_stack, &loop_stack);
          util_dynarray_append(&pif_stack, pif);
 
          if (!pif->pred_exec && !pif->plain)
             ++loop_nestings;
 
+         assert(!jump_if || pif->plain);
          lower_if(pif, func);
          progress = true;
 
@@ -562,9 +692,15 @@ static inline bool pco_lower_cf(pco_func *func)
          loop_nestings = 0;
 
          pco_loop *loop = pco_cf_node_as_loop(cf_node);
+
+         bool needs_emc = false;
+         loop->plain = loop_can_plain(loop, func, &pif_stack, &loop_stack, &needs_emc);
          util_dynarray_append(&loop_stack, loop);
 
-         lower_loop(loop, func);
+         if (loop->plain)
+            lower_loop_plain(loop, func, needs_emc);
+         else
+            lower_loop(loop, func);
          progress = true;
 
          break;
