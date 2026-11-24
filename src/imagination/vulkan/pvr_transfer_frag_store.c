@@ -159,6 +159,10 @@ static uint32_t pvr_transfer_frag_shader_key(
    shift_hash(hash, 1U);
    hash |= (uint32_t)shader_props->pick_component;
 
+   /* XCLIPSE: merge_dst_sample follows from pbe_format; only the debug bit. */
+   shift_hash(hash, 1U);
+   hash |= (uint32_t)shader_props->merge_dbg;
+
    shift_hash(hash, num_layers_bits);
    /* Just 1 layer. */
    hash |= 1;
@@ -201,6 +205,17 @@ static VkResult pvr_transfer_frag_store_entry_data_compile(
       next_free_sh_reg + sampler_desc_offset;
    sh_reg_layout->combined_image_samplers.count = 1;
    next_free_sh_reg += sizeof(struct pvr_combined_image_sampler_descriptor) / 4;
+
+   /* XCLIPSE: second descriptor for the destination sample of DS merges. */
+   if (shader_props->merge_dst_sample) {
+      sh_reg_layout->combined_image_samplers.offsets[1].image =
+         next_free_sh_reg + image_desc_offset;
+      sh_reg_layout->combined_image_samplers.offsets[1].sampler =
+         next_free_sh_reg + sampler_desc_offset;
+      sh_reg_layout->combined_image_samplers.count = 2;
+      next_free_sh_reg +=
+         sizeof(struct pvr_combined_image_sampler_descriptor) / 4;
+   }
 
    /* TODO: Handle dynamic_const_regs used for PVR_INT_COORD_SET_FLOATS_{4,6}, Z
     * position, texel unwind, etc. when compiler adds support for them.

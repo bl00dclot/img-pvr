@@ -408,11 +408,23 @@ static nir_def *pack_int_value(nir_builder *b,
    return picked_component(b, src, next_sh, sh_reg_layout);
 }
 
-static nir_def *merge_depth_stencil(nir_builder *b,
-                                    nir_def *src,
-                                    enum pipe_format format,
-                                    bool merge_depth,
-                                    unsigned load_idx)
+static nir_def *
+pvr_uscgen_tq_frag_load(nir_builder *b,
+                        uint32_t load_idx,
+                        nir_def *coords,
+                        const struct pvr_tq_shader_properties *shader_props,
+                        struct pvr_tq_frag_sh_reg_layout *sh_reg_layout,
+                        unsigned dst_components);
+
+static nir_def *
+merge_depth_stencil(nir_builder *b,
+                    nir_def *src,
+                    enum pipe_format format,
+                    bool merge_depth,
+                    unsigned load_idx,
+                    const struct pvr_tq_shader_properties *shader_props,
+                    struct pvr_tq_frag_sh_reg_layout *sh_reg_layout,
+                    nir_def *pos_xy)
 {
    nir_def *dst;
    unsigned mask;
@@ -420,18 +432,35 @@ static nir_def *merge_depth_stencil(nir_builder *b,
    assert(format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT ||
           format == PIPE_FORMAT_Z24_UNORM_S8_UINT);
 
-   dst = nir_load_output(b,
-                         format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT ? 2 : 1,
-                         32,
-                         nir_imm_int(b, 0),
-                         .base = 0,
-                         .dest_type = nir_type_invalid | 32,
-                         .io_semantics.location = FRAG_RESULT_DATA0 + load_idx,
-                         .io_semantics.num_slots = 1,
-                         .io_semantics.fb_fetch_output = true);
+   if (shader_props->merge_dst_sample) {
+      /* XCLIPSE: FAST_SCALE has no background tile to fb-fetch: sample the
+       * destination (load 1) at its own pixel position instead.
+       */
+      dst = pvr_uscgen_tq_frag_load(
+         b,
+         1,
+         pos_xy,
+         shader_props,
+         sh_reg_layout,
+         format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT ? 2 : 1);
 
-   b->shader->info.outputs_read |= BITFIELD64_BIT(FRAG_RESULT_DATA0 + load_idx);
-   b->shader->info.fs.uses_fbfetch_output = true;
+      if (shader_props->merge_dbg)
+         return dst;
+   } else {
+      dst = nir_load_output(b,
+                            format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT ? 2 : 1,
+                            32,
+                            nir_imm_int(b, 0),
+                            .base = 0,
+                            .dest_type = nir_type_invalid | 32,
+                            .io_semantics.location = FRAG_RESULT_DATA0 + load_idx,
+                            .io_semantics.num_slots = 1,
+                            .io_semantics.fb_fetch_output = true);
+
+      b->shader->info.outputs_read |=
+         BITFIELD64_BIT(FRAG_RESULT_DATA0 + load_idx);
+      b->shader->info.fs.uses_fbfetch_output = true;
+   }
 
    if (format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT) {
       if (merge_depth)
@@ -455,7 +484,9 @@ pvr_uscgen_tq_frag_pack(nir_builder *b,
                         bool pick_component,
                         nir_def *src,
                         enum pvr_transfer_pbe_pixel_src format,
-                        unsigned load_idx)
+                        unsigned load_idx,
+                        const struct pvr_tq_shader_properties *shader_props,
+                        nir_def *pos_xy)
 {
    if (!needs_packing(format))
       return src;
@@ -507,14 +538,20 @@ pvr_uscgen_tq_frag_pack(nir_builder *b,
                                  src,
                                  PIPE_FORMAT_Z32_FLOAT_S8X24_UINT,
                                  false,
-                                 load_idx);
+                                 load_idx,
+                                 shader_props,
+                                 sh_reg_layout,
+                                 pos_xy);
 
    case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D32S8_D32S8:
       return merge_depth_stencil(b,
                                  src,
                                  PIPE_FORMAT_Z32_FLOAT_S8X24_UINT,
                                  true,
-                                 load_idx);
+                                 load_idx,
+                                 shader_props,
+                                 sh_reg_layout,
+                                 pos_xy);
 
    case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_S8_D24S8:
    case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_D24S8_D24S8:
@@ -522,7 +559,10 @@ pvr_uscgen_tq_frag_pack(nir_builder *b,
                                  src,
                                  PIPE_FORMAT_Z24_UNORM_S8_UINT,
                                  false,
-                                 load_idx);
+                                 load_idx,
+                                 shader_props,
+                                 sh_reg_layout,
+                                 pos_xy);
 
    case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D24S8_D24S8:
    case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D32_D24S8:
@@ -531,7 +571,10 @@ pvr_uscgen_tq_frag_pack(nir_builder *b,
                                  src,
                                  PIPE_FORMAT_Z24_UNORM_S8_UINT,
                                  true,
-                                 load_idx);
+                                 load_idx,
+                                 shader_props,
+                                 sh_reg_layout,
+                                 pos_xy);
    default:
       UNREACHABLE("Unimplemented pvr_transfer_pbe_pixel_src");
    }
@@ -759,14 +802,21 @@ pvr_uscgen_tq_frag_load(nir_builder *b,
                         uint32_t load_idx,
                         nir_def *coords,
                         const struct pvr_tq_shader_properties *shader_props,
-                        struct pvr_tq_frag_sh_reg_layout *sh_reg_layout)
+                        struct pvr_tq_frag_sh_reg_layout *sh_reg_layout,
+                        unsigned dst_components)
 {
    const struct pvr_tq_layer_properties *layer_props =
       &shader_props->layer_props;
 
-   const unsigned num_samples = (shader_props->full_rate || !layer_props->msaa)
-                                   ? 1
-                                   : layer_props->sample_count;
+   /* XCLIPSE: dst_components != 0 is a plain single-sample 2D read of the
+    * destination (DS merge); msaa/3D only describe the source.
+    */
+   const bool is_dst = dst_components != 0;
+
+   const unsigned num_samples =
+      (is_dst || shader_props->full_rate || !layer_props->msaa)
+         ? 1
+         : layer_props->sample_count;
 
    nir_def *samples[PVR_MAX_SAMPLE_COUNT];
 
@@ -800,7 +850,7 @@ pvr_uscgen_tq_frag_load(nir_builder *b,
          .coords = coords,
       };
 
-      if (layer_props->msaa) {
+      if (layer_props->msaa && !is_dst) {
          if (shader_props->full_rate) {
             params.ms_index = nir_load_sample_id(b);
             b->shader->info.fs.uses_sample_shading = true;
@@ -813,13 +863,14 @@ pvr_uscgen_tq_frag_load(nir_builder *b,
       }
 
       params.sampler_dim = GLSL_SAMPLER_DIM_2D;
-      if (layer_props->msaa)
+      if (layer_props->msaa && !is_dst)
          params.sampler_dim = GLSL_SAMPLER_DIM_MS;
-      else if (layer_props->sample)
+      else if (layer_props->sample && !is_dst)
          params.sampler_dim = GLSL_SAMPLER_DIM_3D;
 
       params.sample_components =
-         pvr_pbe_format_num_sample_components(layer_props->pbe_format);
+         is_dst ? dst_components
+                : pvr_pbe_format_num_sample_components(layer_props->pbe_format);
 
       nir_intrinsic_instr *smp = pco_emit_nir_smp(b, &params);
       samples[sample_idx] = &smp->def;
@@ -839,7 +890,8 @@ static nir_def *
 pvr_uscgen_tq_frag_coords(nir_builder *b,
                           unsigned *next_sh,
                           const struct pvr_tq_shader_properties *shader_props,
-                          struct pvr_tq_frag_sh_reg_layout *sh_reg_layout)
+                          struct pvr_tq_frag_sh_reg_layout *sh_reg_layout,
+                          nir_def **pos_xy_out)
 {
    const struct pvr_tq_layer_properties *layer_props =
       &shader_props->layer_props;
@@ -855,6 +907,9 @@ pvr_uscgen_tq_frag_coords(nir_builder *b,
                                                       var_type);
    nir_def *coords_var = nir_load_var(b, pos);
    nir_def *coords = nir_channels(b, coords_var, nir_component_mask(2));
+
+   /* XCLIPSE: untransformed xy, the dst pixel position when not iterated. */
+   *pos_xy_out = coords;
 
    assert(layer_props->layer_floats != PVR_INT_COORD_SET_FLOATS_6);
    if (!varying && layer_props->layer_floats == PVR_INT_COORD_SET_FLOATS_4) {
@@ -903,7 +958,10 @@ pco_shader *pvr_uscgen_tq(pco_ctx *ctx,
    assert(layer_props->byte_unwind == 0);
    assert(layer_props->linear == false);
 
-   assert(pvr_pbe_pixel_num_loads(layer_props->pbe_format) == 1);
+   assert(pvr_pbe_pixel_num_loads(layer_props->pbe_format) ==
+          (shader_props->merge_dst_sample ? 2 : 1));
+   /* XCLIPSE: dst sample coords are POS, only valid for non-iterated. */
+   assert(!shader_props->merge_dst_sample || !shader_props->iterated);
 
    pco_data data = { 0 };
 
@@ -934,13 +992,17 @@ pco_shader *pvr_uscgen_tq(pco_ctx *ctx,
    };
 
    nir_def *loaded_data;
-   nir_def *coords =
-      pvr_uscgen_tq_frag_coords(&b, &next_sh, shader_props, sh_reg_layout);
+   nir_def *pos_xy;
+   nir_def *coords = pvr_uscgen_tq_frag_coords(&b,
+                                               &next_sh,
+                                               shader_props,
+                                               sh_reg_layout,
+                                               &pos_xy);
 
    assert(!layer_props->linear);
 
    loaded_data =
-      pvr_uscgen_tq_frag_load(&b, 0, coords, shader_props, sh_reg_layout);
+      pvr_uscgen_tq_frag_load(&b, 0, coords, shader_props, sh_reg_layout, 0);
 
    loaded_data =
       pvr_uscgen_tq_frag_conv(&b, loaded_data, layer_props->pbe_format);
@@ -951,7 +1013,9 @@ pco_shader *pvr_uscgen_tq(pco_ctx *ctx,
                                          shader_props->pick_component,
                                          loaded_data,
                                          layer_props->pbe_format,
-                                         0);
+                                         0,
+                                         shader_props,
+                                         pos_xy);
 
    nir_store_output(&b,
                     nir_resize_vector(&b, loaded_data, pixel_size),

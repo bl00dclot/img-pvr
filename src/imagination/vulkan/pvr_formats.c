@@ -962,8 +962,37 @@ unsupported:
       };
 }
 
+/* XCLIPSE: DS merge pixel formats (the destination is read back to preserve
+ * the other aspect). Returns the number of dst components: 2 for D32S8, 1 for
+ * D24S8, 0 when not a merge format.
+ */
+unsigned pvr_pbe_pixel_merge_dst_components(enum pvr_transfer_pbe_pixel_src pbe_format)
+{
+   switch (pbe_format) {
+   case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_S8_D32S8:
+   case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_D24S8_D32S8:
+   case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_D32S8_D32S8:
+   case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D32S8_D32S8:
+      return 2;
+   case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_S8_D24S8:
+   case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_D24S8_D24S8:
+   case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D24S8_D24S8:
+   case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D32_D24S8:
+   case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D32U_D24S8:
+      return 1;
+   default:
+      return 0;
+   }
+}
+
 uint32_t pvr_pbe_pixel_num_loads(enum pvr_transfer_pbe_pixel_src pbe_format)
 {
+#if PVR_SRV_DDK == 113
+   /* XCLIPSE: merge formats sample src (load 0) and dst (load 1). */
+   if (pvr_pbe_pixel_merge_dst_components(pbe_format))
+      return 2U;
+#endif
+
    switch (pbe_format) {
    case PVR_TRANSFER_PBE_PIXEL_SRC_UU8888:
    case PVR_TRANSFER_PBE_PIXEL_SRC_US8888:

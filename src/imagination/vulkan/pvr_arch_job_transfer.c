@@ -24,6 +24,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
@@ -1566,6 +1567,20 @@ static void pvr_uv_space(const struct pvr_device_info *dev_info,
    }
 }
 
+#if PVR_SRV_DDK == 113
+/* XCLIPSE: PVR_DSMERGE_DBG=1 makes DS merge shaders output the dst sample. */
+static bool pvr_dsmerge_dbg(void)
+{
+   static int cached = -1;
+
+   if (cached < 0) {
+      const char *e = getenv("PVR_DSMERGE_DBG");
+      cached = e && e[0] == '1';
+   }
+   return cached;
+}
+#endif
+
 static uint32_t pvr_int_pbe_pixel_num_sampler_and_image_states(
    enum pvr_transfer_pbe_pixel_src pbe_format)
 {
@@ -1642,6 +1657,12 @@ static inline VkResult pvr_image_state_set_codegen_defaults(
    switch (surface->vk_format) {
    /* ERN 46863 */
    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+      if (load > 0U && layer->pbe_format != PVR_TRANSFER_PBE_PIXEL_SRC_F16F16 &&
+          layer->pbe_format != PVR_TRANSFER_PBE_PIXEL_SRC_F16_U8) {
+         /* XCLIPSE: DS merge destination sample, raw dword pair. */
+         info.format = VK_FORMAT_R32G32_UINT;
+         break;
+      }
       switch (layer->pbe_format) {
       case PVR_TRANSFER_PBE_PIXEL_SRC_RAW32:
       case PVR_TRANSFER_PBE_PIXEL_SRC_RAW64:
@@ -2925,6 +2946,19 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
       pvr_uv_space(dev_info, transfer_cmd, state);
 
       state->shader_props.iterated = false;
+
+      /* XCLIPSE: DDK 1.13 (no ERN 42064, no clip blit): DS merge samples the
+       * destination in the shader instead of fb-fetching a background.
+       */
+      state->shader_props.merge_dst_sample = false;
+      state->shader_props.merge_dbg = false;
+#if PVR_SRV_DDK == 113
+      if (pvr_pbe_pixel_merge_dst_components(
+             state->shader_props.layer_props.pbe_format)) {
+         state->shader_props.merge_dst_sample = true;
+         state->shader_props.merge_dbg = pvr_dsmerge_dbg();
+      }
+#endif
 
       state->shader_props.layer_props.sample =
          transfer_cmd->sources[0].surface.mem_layout ==
@@ -5770,6 +5804,17 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
       /* PBE byte mask could be used for DS merge with FastScale. Clearing the
        * other channel on a DS merge requires Clip blit.
        */
+#if PVR_SRV_DDK == 113
+      /* XCLIPSE: one FAST_SCALE pass, the shader merges with a dst sample.
+       * FILL|DSMERGE still goes to clip blit (refused).
+       */
+      if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) == 0U)
+         return pvr_3d_copy_blit_core(ctx,
+                                      active_cmd,
+                                      prep_data,
+                                      pass_idx,
+                                      finished_out);
+#endif
       if (!PVR_HAS_ENHANCEMENT(dev_info, 42064) ||
           ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) != 0U)) {
          return pvr_reroute_to_clip(ctx,

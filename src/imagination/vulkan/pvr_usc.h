@@ -67,6 +67,14 @@ struct pvr_tq_shader_properties {
    /* Sample specific channel of pixel. */
    bool pick_component;
 
+   /* XCLIPSE: DS merge by sampling the destination (load 1) instead of
+    * fb-fetch (DDK 1.13, no ERN 42064).
+    */
+   bool merge_dst_sample;
+
+   /* XCLIPSE: PVR_DSMERGE_DBG, merge shader outputs the dst sample only. */
+   bool merge_dbg;
+
    struct pvr_tq_layer_properties {
       /* Controls whether we need to send the sample count to the TPU. */
       bool msaa;
