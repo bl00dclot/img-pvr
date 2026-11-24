@@ -4631,6 +4631,15 @@ static VkResult pvr_3d_clip_blit(struct pvr_transfer_ctx *ctx,
    uint32_t control_reg;
    VkResult result;
 
+#if PVR_SRV_DDK == 113
+   /* XCLIPSE: the 1.13 firmware faults every FAST_2D transfer (IPF reads TQ3D heap offset 0,
+    * docs/PLAN-fast2d.md). Fail the transfer instead of resetting the GPU.
+    */
+   mesa_loge("XCLIPSE-FAST2D refused: flags 0x%x, passes %u", transfer_cmd->flags,
+             state->custom_mapping.pass_count);
+   return vk_error(ctx->device, VK_ERROR_FEATURE_NOT_PRESENT);
+#endif
+
    state->dont_force_pbe = false;
    bg_cmd.scissor = transfer_cmd->scissor;
    bg_cmd.cmd_buffer = transfer_cmd->cmd_buffer;
