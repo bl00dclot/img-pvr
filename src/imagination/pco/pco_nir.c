@@ -1272,7 +1272,12 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                        nir_metadata_control_flow,
                        NULL);
 
-   NIR_PASS(_, nir, nir_convert_from_ssa, true, false);
+   /* XCLIPSE: registers carry the divergence of the phi they replace. Without it every value read from a register
+    * (loop counters and anything carried through an if/loop) counts as uniform in the divergence analysis pco_trans_nir
+    * runs, and a divergent condition would become a plain branch. PCO_DEBUG=no_divreg (bit 35) restores the old form. */
+   if (!PCO_DEBUG(NO_DIVREG))
+      nir_divergence_analysis(nir);
+   NIR_PASS(_, nir, nir_convert_from_ssa, true, !PCO_DEBUG(NO_DIVREG));
    NIR_PASS(_, nir, nir_opt_copy_prop);
    NIR_PASS(_, nir, nir_move_vec_src_uses_to_dest, false);
    NIR_PASS(_, nir, nir_opt_dce);

@@ -95,6 +95,7 @@ enum pco_debug {
    PCO_DEBUG_NO_LAZYTOBJ = BITFIELD64_BIT(31),
    /* Board 8, lane uloop. */
    PCO_DEBUG_NO_CSCHECK = BITFIELD64_BIT(33),
+   PCO_DEBUG_NO_DIVREG = BITFIELD64_BIT(35),
 };
 
 extern uint64_t pco_debug;
