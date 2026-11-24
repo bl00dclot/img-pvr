@@ -65,6 +65,17 @@ bool pco_nir_compute_instance_check(nir_shader *shader)
 
    nir_function_impl *entrypoint = nir_shader_get_entrypoint(shader);
 
+   /* XCLIPSE: a workgroup of a multiple of 32 invocations (a constant size) fills whole tasks: the driver pads
+    * the workgroup size up to a multiple of ROGUE_MAX_INSTANCES_PER_TASK (32) and runs one workgroup per task from
+    * 32 invocations up (pvr_arch_cmd_buffer.c, max instances), so no instance is ever past the workgroup size and the
+    * check is always true. Without it the whole shader is not behind a mask (emc nesting 1), which keeps uniform
+    * ifs and loops from becoming plain branches. PCO_DEBUG=no_cscheck (bit 33) keeps the check. */
+   if (!PCO_DEBUG(NO_CSCHECK) && !shader->info.workgroup_size_variable) {
+      unsigned flat = shader->info.workgroup_size[0] * shader->info.workgroup_size[1] * shader->info.workgroup_size[2];
+      if (flat >= 32 && flat % 32 == 0)
+         return false;
+   }
+
    if (nir_cf_list_is_empty_block(&entrypoint->body))
       return false;
 

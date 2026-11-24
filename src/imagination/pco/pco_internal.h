@@ -93,6 +93,8 @@ enum pco_debug {
    PCO_DEBUG_NO_SELBOUND = BITFIELD64_BIT(30),
    PCO_DEBUG_NO_UBRPLAIN = BITFIELD64_BIT(32),
    PCO_DEBUG_NO_LAZYTOBJ = BITFIELD64_BIT(31),
+   /* Board 8, lane uloop. */
+   PCO_DEBUG_NO_CSCHECK = BITFIELD64_BIT(33),
 };
 
 extern uint64_t pco_debug;
@@ -1847,6 +1849,7 @@ bool pco_group_instrs(pco_shader *shader);
 bool pco_index(pco_shader *shader, bool skip_ssa);
 bool pco_opt_comp_only_vecs(pco_shader *shader);
 bool pco_opt_coalesce_vreg_stores(pco_shader *shader);
+
 bool pco_nir_compute_instance_check(nir_shader *shader);
 bool pco_nir_link_clip_cull_vars(nir_shader *producer, nir_shader *consumer);
 bool pco_nir_link_multiview(nir_shader *producer,
