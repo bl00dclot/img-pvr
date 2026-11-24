@@ -1644,7 +1644,11 @@ static inline pco_igrp *pco_next_igrp(pco_igrp *igrp)
    if (igrp != pco_last_igrp(igrp->parent_block))
       return list_entry(igrp->link.next, pco_igrp, link);
 
+   /* XCLIPSE: skip empty blocks, as in pco_prev_igrp. */
    pco_block *block = pco_next_block(igrp->parent_block);
+   while (block && !pco_first_igrp(block))
+      block = pco_next_block(block);
+
    return !block ? NULL : pco_first_igrp(block);
 }
 
@@ -1663,7 +1667,11 @@ static inline pco_igrp *pco_prev_igrp(pco_igrp *igrp)
    if (igrp != pco_first_igrp(igrp->parent_block))
       return list_entry(igrp->link.prev, pco_igrp, link);
 
+   /* XCLIPSE: skip empty blocks (the epilogue of a plain if, the landing block of a plain loop's break). */
    pco_block *block = pco_prev_block(igrp->parent_block);
+   while (block && !pco_last_igrp(block))
+      block = pco_prev_block(block);
+
    return !block ? NULL : pco_last_igrp(block);
 }
 
