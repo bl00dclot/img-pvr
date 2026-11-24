@@ -291,7 +291,8 @@ void pco_nir_analyze_lits(nir_shader *nir, pco_data *data)
 
    common->lit_count = 0;
 
-   if (PCO_DEBUG(NO_LITSHARED) || (nir->info.stage != MESA_SHADER_FRAGMENT && nir->info.stage != MESA_SHADER_VERTEX))
+   if (PCO_DEBUG(NO_LITSHARED) || (nir->info.stage != MESA_SHADER_FRAGMENT && nir->info.stage != MESA_SHADER_VERTEX &&
+        nir->info.stage != MESA_SHADER_COMPUTE))
       return;
 
    struct util_dynarray lits;

@@ -962,7 +962,7 @@ static bool pvr_cached_ubo_ranges_match(const pco_data *d,
 }
 
 /* XCLIPSE: the literal pool (pco_nir_analyze_lits) is DMA'd by the stage's descriptor program into the registers
- * lit_start.. of the stage's shared allocation: a vertex or fragment stage, inside what it allocates. */
+ * lit_start.. of the stage's shared allocation: a vertex, fragment or compute stage, inside what it allocates. */
 static bool pvr_cached_lits_match(const pco_data *d, int stage)
 {
    const pco_common_data *c = &d->common;
@@ -970,7 +970,8 @@ static bool pvr_cached_lits_match(const pco_data *d, int stage)
    if (!c->lit_count)
       return true;
 
-   return (stage == MESA_SHADER_VERTEX || stage == MESA_SHADER_FRAGMENT) && c->lit_count <= PCO_LIT_MAX &&
+   return (stage == MESA_SHADER_VERTEX || stage == MESA_SHADER_FRAGMENT || stage == MESA_SHADER_COMPUTE) &&
+          c->lit_count <= PCO_LIT_MAX &&
           c->lit_start < c->shareds && c->lit_count <= c->shareds - c->lit_start;
 }
 

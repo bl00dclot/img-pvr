@@ -1215,6 +1215,7 @@ pvr_compute_shaders_compile(struct pvr_device *const device,
             &ycbcr_state);
    pco_lower_nir(pco_ctx, nir, &shader_data);
    pco_postprocess_nir(pco_ctx, nir, &shader_data);
+   pco_nir_analyze_lits(nir, &shader_data);
    pvr_postprocess_shader_data(&shader_data,
                                nir,
                                pCreateInfo,
@@ -1222,13 +1223,13 @@ pvr_compute_shaders_compile(struct pvr_device *const device,
                                NULL,
                                &device->pdevice->dev_runtime_info);
 
-   cs = pco_trans_nir(pco_ctx, nir, &shader_data, shader_mem_ctx);
+   /* XCLIPSE: also drops the literal pool when it does not shrink the shader. */
+   cs = pco_trans_process_nir(pco_ctx, nir, &shader_data, shader_mem_ctx);
    if (!cs) {
       result = VK_ERROR_INITIALIZATION_FAILED;
       goto err_free_build_context;
    }
 
-   pco_process_ir(pco_ctx, cs);
    pco_encode_ir(pco_ctx, cs);
 
    if (pCreateInfo->flags &
