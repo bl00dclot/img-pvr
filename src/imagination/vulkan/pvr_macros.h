@@ -83,4 +83,9 @@
 #   define PVR_PER_ARCH(name) PVR_ARCH_NAME(name, rogue)
 #endif
 
+/* AHardwareBuffer interop needs the NDK AHB API (API level 26+). */
+#if defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 26
+#   define PVR_USE_AHB 1
+#endif
+
 #endif /* PVR_MACROS_H */

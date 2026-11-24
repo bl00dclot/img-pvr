@@ -58,6 +58,7 @@
 #include "pvr_usc.h"
 #include "pvr_util.h"
 #include "pvr_winsys.h"
+#include "vk_android.h"
 #include "pvr_wsi.h"
 #include "util/log.h"
 #include "util/macros.h"
@@ -228,6 +229,8 @@ VkResult pvr_AllocateMemory(VkDevice _device,
          fd_info = ext;
          break;
       case VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO:
+      case VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID:
+         /* Handled by vk_device_memory_create(). */
          break;
       case VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO:
          /* We don't have particular optimizations associated with memory
@@ -243,13 +246,34 @@ VkResult pvr_AllocateMemory(VkDevice _device,
       }
    }
 
+   int import_fd = -1;
+   bool own_fd = false;
+
    if (fd_info && fd_info->handleType) {
       assert(
          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+      import_fd = fd_info->fd;
+      own_fd = true;
+   }
 
+#ifdef PVR_USE_AHB
+   /* Imported AHB, or one vk_device_memory_create() allocated for export: back
+    * the BO with the gralloc dma-buf. The AHB keeps ownership of the fd.
+    */
+   if (mem->vk.ahardware_buffer) {
+      import_fd = vk_android_ahb_dma_buf_fd(mem->vk.ahardware_buffer);
+      own_fd = false;
+      if (import_fd < 0) {
+         result = vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+         goto err_vk_device_memory_destroy;
+      }
+   }
+#endif
+
+   if (import_fd >= 0) {
       result = device->ws->ops->buffer_create_from_fd(device->ws,
-                                                      fd_info->fd,
+                                                      import_fd,
                                                       &mem->bo);
       if (result != VK_SUCCESS)
          goto err_vk_device_memory_destroy;
@@ -282,7 +306,8 @@ VkResult pvr_AllocateMemory(VkDevice _device,
        *
        * If the import fails, we leave the file descriptor open.
        */
-      close(fd_info->fd);
+      if (own_fd)
+         close(import_fd);
    } else {
       /* Align physical allocations to the page size of the heap that will be
        * used when binding device memory (see pvr_bind_memory()) to ensure the

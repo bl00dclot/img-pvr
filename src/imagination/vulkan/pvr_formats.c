@@ -49,6 +49,7 @@
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/u_math.h"
+#include "vk_android.h"
 #include "vk_enum_defines.h"
 #include "vk_enum_to_str.h"
 #include "vk_format.h"
@@ -816,7 +817,27 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
    const VkPhysicalDeviceExternalImageFormatInfo *external_info = NULL;
    VK_FROM_HANDLE(pvr_physical_device, pdevice, physicalDevice);
    VkExternalImageFormatProperties *external_props = NULL;
-   VkResult result = pvr_get_image_format_properties(
+   VkResult result;
+
+#ifdef PVR_USE_AHB
+   VkPhysicalDeviceImageFormatInfo2 linear_info;
+   /* AHB images are bound as linear (see pvr_bind_ahb_layout()), so report
+    * the linear limits.
+    */
+   const VkPhysicalDeviceExternalImageFormatInfo *ahb_info =
+      vk_find_struct_const(pImageFormatInfo->pNext,
+                           PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO);
+   if (ahb_info &&
+       ahb_info->handleType ==
+          VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID &&
+       pImageFormatInfo->tiling == VK_IMAGE_TILING_OPTIMAL) {
+      linear_info = *pImageFormatInfo;
+      linear_info.tiling = VK_IMAGE_TILING_LINEAR;
+      pImageFormatInfo = &linear_info;
+   }
+#endif
+
+   result = pvr_get_image_format_properties(
       pdevice,
       pImageFormatInfo,
       &pImageFormatProperties->imageFormatProperties);
@@ -868,6 +889,19 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
     */
    if (external_info && external_info->handleType != 0) {
       switch (external_info->handleType) {
+#ifdef PVR_USE_AHB
+      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
+         /* AHB images are bound as linear (see pvr_bind_ahb_layout()). */
+         result = vk_android_get_ahb_image_properties(physicalDevice,
+                                                      pImageFormatInfo,
+                                                      pImageFormatProperties);
+         if (result != VK_SUCCESS) {
+            pImageFormatProperties->imageFormatProperties =
+               (VkImageFormatProperties){ 0 };
+            return result;
+         }
+         break;
+#endif
       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
          if (!external_props)
@@ -933,6 +967,13 @@ void pvr_GetPhysicalDeviceExternalBufferProperties(
       goto unsupported;
 
    switch (pExternalBufferInfo->handleType) {
+#ifdef PVR_USE_AHB
+   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
+      vk_android_get_ahb_buffer_properties(physicalDevice,
+                                           pExternalBufferInfo,
+                                           pExternalBufferProperties);
+      return;
+#endif
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
       /* clang-format off */

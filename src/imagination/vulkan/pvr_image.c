@@ -344,6 +344,87 @@ static VkResult pvr_create_anb_image(struct pvr_device *device,
 }
 #endif
 
+#ifdef PVR_USE_AHB
+/* The gralloc layout is only known once the AHB is bound; until then lay the
+ * image out as linear with the driver's own pitch.
+ */
+static VkResult pvr_create_ahb_image(struct pvr_device *device,
+                                     const VkImageCreateInfo *pCreateInfo,
+                                     const VkAllocationCallbacks *pAllocator,
+                                     VkImage *pImage)
+{
+   const uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
+   const VkImageDrmFormatModifierListCreateInfoEXT mod_list = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+      .pNext = pCreateInfo->pNext,
+      .drmFormatModifierCount = 1,
+      .pDrmFormatModifiers = &modifier,
+   };
+   VkImageCreateInfo create_info = *pCreateInfo;
+   create_info.pNext = &mod_list;
+   create_info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+
+   struct pvr_image *image =
+      vk_image_create(&device->vk, &create_info, pAllocator, sizeof(*image));
+   if (!image)
+      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   pvr_image_init(device, &create_info, image);
+
+   *pImage = pvr_image_to_handle(image);
+
+   return VK_SUCCESS;
+}
+
+/* Re-lay out an AHB image from the gralloc buffer it is bound to. Only single
+ * plane linear buffers are supported.
+ */
+static VkResult pvr_bind_ahb_layout(struct pvr_device *device,
+                                    struct pvr_image *image,
+                                    struct AHardwareBuffer *ahb)
+{
+   VkImageDrmFormatModifierExplicitCreateInfoEXT mod_info;
+   VkSubresourceLayout layout;
+   VkResult result;
+
+   if (image->plane_count != 1)
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+
+   result = vk_android_get_ahb_layout(ahb, &mod_info, &layout, 1);
+   if (result != VK_SUCCESS)
+      return vk_error(device, result);
+
+   if (mod_info.drmFormatModifier == DRM_FORMAT_MOD_INVALID)
+      mod_info.drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
+
+   if (mod_info.drmFormatModifier != DRM_FORMAT_MOD_LINEAR)
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+
+   const VkImageCreateInfo create_info = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .pNext = &mod_info,
+      .format = image->vk.format,
+      .extent = image->vk.extent,
+      .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+   };
+   uint64_t picked;
+
+   if (pvr_pick_modifier(&create_info,
+                         get_pbe_stride_align(&device->pdevice->dev_info),
+                         &picked) != VK_SUCCESS) {
+      mesa_loge("AHB layout unusable: %ux%u, row pitch %" PRIu64,
+                create_info.extent.width,
+                create_info.extent.height,
+                (uint64_t)layout.rowPitch);
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   }
+
+   pvr_image_init(device, &create_info, image);
+
+   return VK_SUCCESS;
+}
+#endif
+
 VkResult pvr_CreateImage(VkDevice _device,
                          const VkImageCreateInfo *pCreateInfo,
                          const VkAllocationCallbacks *pAllocator,
@@ -355,6 +436,15 @@ VkResult pvr_CreateImage(VkDevice _device,
 #if DETECT_OS_ANDROID
    if (vk_find_struct_const(pCreateInfo->pNext, NATIVE_BUFFER_ANDROID))
       return pvr_create_anb_image(device, pCreateInfo, pAllocator, pImage);
+#endif
+
+#ifdef PVR_USE_AHB
+   const VkExternalMemoryImageCreateInfo *ext_mem =
+      vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+   if (ext_mem &&
+       (ext_mem->handleTypes &
+        VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID))
+      return pvr_create_ahb_image(device, pCreateInfo, pAllocator, pImage);
 #endif
 
    if (wsi_common_is_swapchain_image(pCreateInfo)) {
@@ -480,6 +570,17 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
       }
 #endif
 
+#ifdef PVR_USE_AHB
+      if (mem && mem->vk.ahardware_buffer &&
+          image->vk.android_buffer_type == ANDROID_BUFFER_HARDWARE) {
+         result = pvr_bind_ahb_layout(device, image, mem->vk.ahardware_buffer);
+         if (result == VK_SUCCESS && offset + image->total_size > mem->bo->size)
+            result = vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+      } else {
+         result = VK_SUCCESS;
+      }
+      if (result == VK_SUCCESS)
+#endif
       result = pvr_bind_memory(device,
                                mem,
                                offset,

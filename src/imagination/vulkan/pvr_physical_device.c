@@ -133,6 +133,10 @@ static void pvr_physical_device_get_supported_extensions(
 #if DETECT_OS_ANDROID
       .ANDROID_native_buffer = vk_android_get_ugralloc() != NULL,
 #endif
+#ifdef PVR_USE_AHB
+      .ANDROID_external_memory_android_hardware_buffer =
+         vk_android_get_ugralloc() != NULL,
+#endif
       .KHR_bind_memory2 = true,
       .KHR_buffer_device_address = true,
       .KHR_copy_commands2 = true,
