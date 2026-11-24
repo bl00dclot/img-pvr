@@ -76,6 +76,11 @@ struct pvr_tq_shader_properties {
    /* XCLIPSE: PVR_DSMERGE_DBG, merge shader outputs the dst sample only. */
    bool merge_dbg;
 
+   /* XCLIPSE: DS clear of one aspect (FILL|DSMERGE) on DDK 1.13: the value for
+    * the written aspect comes from dynamic consts instead of a source sample.
+    */
+   bool fill_merge;
+
    struct pvr_tq_layer_properties {
       /* Controls whether we need to send the sample count to the TPU. */
       bool msaa;

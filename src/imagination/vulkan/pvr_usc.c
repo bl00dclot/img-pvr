@@ -1013,11 +1013,31 @@ pco_shader *pvr_uscgen_tq(pco_ctx *ctx,
 
    assert(!layer_props->linear);
 
-   loaded_data =
-      pvr_uscgen_tq_frag_load(&b, 0, coords, shader_props, sh_reg_layout, 0);
+   if (shader_props->fill_merge) {
+      /* XCLIPSE: the fill value (packed clear colour words) replaces the source
+       * sample; the driver writes the words to the dynamic consts.
+       */
+      const unsigned n =
+         pvr_pbe_pixel_merge_dst_components(layer_props->pbe_format);
+      nir_def *w[2];
 
-   loaded_data =
-      pvr_uscgen_tq_frag_conv(&b, loaded_data, layer_props->pbe_format);
+      assert(n == 1 || n == 2);
+      for (unsigned i = 0; i < n; i++) {
+         w[i] = nir_load_preamble(
+            &b,
+            1,
+            32,
+            .base = next_sh + sh_reg_layout->dynamic_consts.offset);
+         next_sh++;
+      }
+      loaded_data = nir_vec(&b, w, n);
+   } else {
+      loaded_data =
+         pvr_uscgen_tq_frag_load(&b, 0, coords, shader_props, sh_reg_layout, 0);
+
+      loaded_data =
+         pvr_uscgen_tq_frag_conv(&b, loaded_data, layer_props->pbe_format);
+   }
 
    loaded_data = pvr_uscgen_tq_frag_pack(&b,
                                          &next_sh,

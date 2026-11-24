@@ -2875,7 +2875,8 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
    state->dynamic_const_reg_ptr = 0U;
    state->usc_const_reg_ptr = 0U;
 
-   if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) != 0U) {
+   if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) != 0U &&
+       transfer_cmd->source_count == 0U) {
       uint32_t packed_color[4U] = { 0U };
 
       if (transfer_cmd->source_count != 0U)
@@ -2952,11 +2953,14 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
        */
       state->shader_props.merge_dst_sample = false;
       state->shader_props.merge_dbg = false;
+      state->shader_props.fill_merge = false;
 #if PVR_SRV_DDK == 113
       if (pvr_pbe_pixel_merge_dst_components(
              state->shader_props.layer_props.pbe_format)) {
          state->shader_props.merge_dst_sample = true;
          state->shader_props.merge_dbg = pvr_dsmerge_dbg();
+         state->shader_props.fill_merge =
+            (transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) != 0U;
       }
 #endif
 
@@ -3032,6 +3036,24 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
          return result;
 
       pvr_dma_texture_floats(transfer_cmd, state, sh_reg_layout, dma_space);
+
+      if (state->shader_props.fill_merge && !state->empty_dst) {
+         /* XCLIPSE: packed clear words of the merge shader's source value. */
+         uint32_t packed_color[4U] = { 0U };
+
+         result = pvr_pack_clear_color(transfer_cmd->dst.vk_format,
+                                       transfer_cmd->clear_color,
+                                       packed_color);
+         if (result != VK_SUCCESS)
+            return result;
+
+         for (uint32_t i = 0U; i < pvr_pbe_pixel_merge_dst_components(
+                                      state->shader_props.layer_props.pbe_format);
+              i++) {
+            dma_space[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
+               packed_color[i];
+         }
+      }
 
       if (transfer_cmd->sources[0].surface.mem_layout ==
           PVR_MEMLAYOUT_3DTWIDDLED) {
@@ -5689,6 +5711,34 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
    state->dont_force_pbe = false;
    state->pass_idx = pass_idx;
 
+#if PVR_SRV_DDK == 113
+   /* XCLIPSE: FILL|DSMERGE of one aspect as a FAST_SCALE self copy of the
+    * destination rect: the shader replaces the source sample by the fill value
+    * and merges with a dst sample (see fill_merge). Single sample only.
+    */
+   struct pvr_transfer_cmd fill_merge_cmd;
+
+   if ((transfer_cmd->flags &
+        (PVR_TRANSFER_CMD_FLAGS_FILL | PVR_TRANSFER_CMD_FLAGS_DSMERGE)) ==
+          (PVR_TRANSFER_CMD_FLAGS_FILL | PVR_TRANSFER_CMD_FLAGS_DSMERGE) &&
+       transfer_cmd->source_count == 0U &&
+       MAX2(transfer_cmd->dst.sample_count, 1U) == 1U) {
+      struct pvr_transfer_cmd_source *src;
+
+      fill_merge_cmd = *transfer_cmd;
+      src = &fill_merge_cmd.sources[0];
+      memset(src, 0, sizeof(*src));
+      src->surface = fill_merge_cmd.dst;
+      src->mapping_count = 1U;
+      src->mappings[0U].src_rect = fill_merge_cmd.scissor;
+      src->mappings[0U].dst_rect = fill_merge_cmd.scissor;
+      src->filter = PVR_FILTER_POINT;
+      src->resolve_op = PVR_RESOLVE_BLEND;
+      fill_merge_cmd.source_count = 1U;
+      transfer_cmd = &fill_merge_cmd;
+   }
+#endif
+
    pvr_transfer_set_filter(transfer_cmd, state);
 
    if (transfer_cmd->source_count == 1U) {
@@ -5808,7 +5858,8 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
       /* XCLIPSE: one FAST_SCALE pass, the shader merges with a dst sample.
        * FILL|DSMERGE still goes to clip blit (refused).
        */
-      if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) == 0U)
+      if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) == 0U ||
+          transfer_cmd->source_count > 0U)
          return pvr_3d_copy_blit_core(ctx,
                                       active_cmd,
                                       prep_data,
