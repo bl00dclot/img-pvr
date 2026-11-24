@@ -68,6 +68,7 @@ static const struct debug_named_value pco_debug_options[] = {
    { "no_uloop", PCO_DEBUG_NO_ULOOP, "XCLIPSE: loops with only uniform break/continue keep the cndst/cndsm/cndend/cndlt execution mask sequence (A/B)." },
    { "no_divreg", PCO_DEBUG_NO_DIVREG, "XCLIPSE: out of SSA does not carry divergence into registers, so every value read from a register counts as uniform (the old, wrong behaviour; A/B only)." },
    { "no_ifcmp", PCO_DEBUG_NO_IFCMP, "XCLIPSE: an if on a single compare tests a boolean register (compare, then tstz of it) instead of the compare writing p0 (A/B)." },
+   { "no_hoistimm", PCO_DEBUG_NO_HOISTIMM, "XCLIPSE: 32-bit literals (imm32 groups) stay inside the loop that uses them, reloaded every iteration (A/B)." },
    DEBUG_NAMED_VALUE_END,
 };
 

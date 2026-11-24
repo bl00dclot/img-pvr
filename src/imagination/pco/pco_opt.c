@@ -1101,3 +1101,78 @@ bool pco_opt_coalesce_vreg_stores(pco_shader *shader)
 
    return progress;
 }
+
+/* XCLIPSE: uloop: at most this many literals are moved out of one loop: each is a register held for the whole loop. */
+#define PCO_HOIST_IMMS_MAX 4
+
+static inline bool instr_in_loop(const pco_instr *instr, const pco_loop *loop)
+{
+   for (const pco_cf_node *n = &instr->parent_block->cf_node; n; n = n->parent) {
+      if (n == &loop->cf_node)
+         return true;
+   }
+
+   return false;
+}
+
+/**
+ * \brief Moves 32-bit literal loads out of loops.
+ *
+ * XCLIPSE: a literal without a constant register is a whole `imm32` group, and one inside a loop is reloaded every
+ * iteration (the compute alu micro: 2 of 10 groups). Loads of the outermost loops go to the end of the block in front of
+ * the loop, up to PCO_HOIST_IMMS_MAX per loop; none from a loop with a call (a call clobbers the registers a hoisted
+ * value would keep). PCO_DEBUG=no_hoistimm (bit 37) leaves them.
+ *
+ * \param[in,out] shader PCO shader.
+ * \return True if the pass made progress.
+ */
+bool pco_hoist_imms(pco_shader *shader)
+{
+   bool progress = false;
+
+   if (PCO_DEBUG(NO_HOISTIMM))
+      return false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      pco_foreach_loop_in_func (loop, func) {
+         bool outermost = true;
+         for (const pco_cf_node *n = loop->cf_node.parent; n; n = n->parent)
+            outermost &= n->type != PCO_CF_NODE_TYPE_LOOP;
+         if (!outermost)
+            continue;
+
+         struct list_head *head = pco_parent_cf_node_head(&loop->cf_node);
+         if (loop->cf_node.link.prev == head)
+            continue;
+
+         pco_cf_node *prev = list_entry(loop->cf_node.link.prev, pco_cf_node, link);
+         if (prev->type != PCO_CF_NODE_TYPE_BLOCK)
+            continue;
+
+         bool has_call = false;
+         pco_foreach_instr_in_func (instr, func) {
+            if (instr->op == PCO_OP_CALL && instr_in_loop(instr, loop))
+               has_call = true;
+         }
+         if (has_call)
+            continue;
+
+         pco_builder b = pco_builder_create(func, pco_cursor_after_block(pco_cf_node_as_block(prev)));
+         unsigned count = 0;
+         pco_foreach_instr_in_func_safe (instr, func) {
+            if (count == PCO_HOIST_IMMS_MAX)
+               break;
+
+            if (instr->op != PCO_OP_MOVI32 || !pco_ref_is_ssa(instr->dest[0]) || !instr_in_loop(instr, loop))
+               continue;
+
+            pco_movi32(&b, instr->dest[0], instr->src[0]);
+            pco_instr_delete(instr);
+            ++count;
+            progress = true;
+         }
+      }
+   }
+
+   return progress;
+}
