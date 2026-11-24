@@ -167,6 +167,15 @@ static inline void set_body_exec_cnd(struct list_head *body,
    }
 }
 
+/* XCLIPSE: p0 = (cond == 0), or nothing when a compare in front of the if has set p0 = cond already (pco_trans_nir). */
+static inline void if_set_p0(pco_if *pif, pco_builder *b)
+{
+   if (pif->p0_cond)
+      return;
+
+   pco_tstz(b, pco_ref_null(), pco_ref_pred(PCO_PRED_P0), pif->cond, .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+}
+
 static inline void
 lower_if_pred_exec(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
 {
@@ -178,12 +187,8 @@ lower_if_pred_exec(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
    /* Setup the prologue. */
    pco_builder b = pco_builder_create(func, pco_cursor_after_block(prologue));
 
-   /* TODO: see if the cond producer can set p0 directly. */
-   pco_tstz(&b,
-            pco_ref_null(),
-            pco_ref_pred(PCO_PRED_P0),
-            pif->cond,
-            .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+   if_set_p0(pif, &b);
+   invert_cond ^= pif->p0_cond;
 
    set_body_exec_cnd(&pif->then_body,
                      invert_cond ? PCO_EXEC_CND_E1_Z1 : PCO_EXEC_CND_E1_Z0);
@@ -352,7 +357,8 @@ static inline void lower_if_plain(pco_if *pif, pco_func *func, bool has_else, bo
    pco_builder b = pco_builder_create(func, pco_cursor_after_block(prologue));
 
    /* p0 = cond is zero; the then-body is skipped when p0 says so (inverted for an else-only if). */
-   pco_tstz(&b, pco_ref_null(), pco_ref_pred(PCO_PRED_P0), pif->cond, .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+   if_set_p0(pif, &b);
+   invert_cond ^= pif->p0_cond;
    pco_br(&b, has_else ? pco_cf_node_head(&pif->else_body) : &epilogue->cf_node,
           .exec_cnd = invert_cond ? PCO_EXEC_CND_E1_Z0 : PCO_EXEC_CND_E1_Z1,
           .branch_cnd = PCO_BRANCH_CND_EXEC_COND);
@@ -387,12 +393,8 @@ lower_if_cond_exec(pco_if *pif, pco_func *func, bool has_else, bool invert_cond)
    pco_builder b = pco_builder_create(func, pco_cursor_after_block(prologue));
    pco_ref emc = pco_emc_ref(func, &b);
 
-   /* TODO: see if the cond producer can set p0 directly. */
-   pco_tstz(&b,
-            pco_ref_null(),
-            pco_ref_pred(PCO_PRED_P0),
-            pif->cond,
-            .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+   if_set_p0(pif, &b);
+   invert_cond ^= pif->p0_cond;
 
    pco_cndst(&b,
              pco_ref_pred(PCO_PRED_PE),

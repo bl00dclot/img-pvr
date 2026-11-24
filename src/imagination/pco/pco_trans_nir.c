@@ -4805,6 +4805,7 @@ static void trans_if(trans_ctx *tctx,
     * movc (a group) and, for a flag in a shared register, the copy into a temp in front of it (pco_opt forwards the
     * register read into tstz src0 = S0, which takes shared registers). The ine stays for other users, else dce
     * removes it. */
+   bool cond_retargeted = false;
    if (!PCO_DEBUG(NO_SHAREDSRC) && nir_def_is_alu(nif->condition.ssa)) {
       nir_alu_instr *cmp = nir_def_as_alu(nif->condition.ssa);
       if (cmp->op == nir_op_ine && cmp->def.num_components == 1) {
@@ -4813,9 +4814,41 @@ static void trans_if(trans_ctx *tctx,
             if (nir_src_bit_size(x->src) == 32 && nir_src_num_components(x->src) == 1 && !x->swizzle[0] &&
                 nir_src_is_const(cmp->src[!i].src) && nir_src_as_uint(cmp->src[!i].src) == 0) {
                pif->cond = pco_ref_nir_src_t(&x->src, tctx);
+               cond_retargeted = true;
                break;
             }
          }
+      }
+   }
+
+   /* XCLIPSE: an if on one compare of scalars (its only user, in the block in front of the if) sets p0 with that
+    * compare: `cmpp p0 = a op b` (one group) instead of a boolean register (compare + movc) and a tstz of it (a second
+    * group); p0 then holds the condition itself (pco_cf if_set_p0). PCO_DEBUG=no_ifcmp (bit 36) keeps the boolean. */
+   if (!PCO_DEBUG(NO_IFCMP) && !cond_retargeted && nir_def_is_alu(nif->condition.ssa) &&
+       list_is_singular(&nif->condition.ssa->uses)) {
+      nir_alu_instr *cmp = nir_def_as_alu(nif->condition.ssa);
+      nir_cf_node *prev = nir_cf_node_prev(&nif->cf_node);
+      switch (cmp->op) {
+      case nir_op_flt: case nir_op_fge: case nir_op_feq: case nir_op_fneu:
+      case nir_op_ilt: case nir_op_ige: case nir_op_ieq: case nir_op_ine:
+      case nir_op_ult: case nir_op_uge:
+         if (cmp->def.num_components == 1 && prev && prev->type == nir_cf_node_block &&
+             cmp->instr.block == nir_cf_node_as_block(prev) && nir_block_last_instr(cmp->instr.block) == &cmp->instr) {
+            pco_ref a = pco_ref_nir_alu_src_t(cmp, 0, tctx);
+            pco_ref b = pco_ref_nir_alu_src_t(cmp, 1, tctx);
+            pco_cmpp(&tctx->b,
+                     pco_ref_null(),
+                     pco_ref_pred(PCO_PRED_P0),
+                     a,
+                     b,
+                     .tst_op_main = to_tst_op_main(cmp->op),
+                     .tst_type_main = to_tst_type_main(cmp->op, a));
+            pif->p0_cond = true;
+            pif->cond = pco_zero;
+         }
+         break;
+      default:
+         break;
       }
    }
 
