@@ -44,6 +44,9 @@ static const struct debug_named_value debug_control[] = {
 { "nodrain", 0, "No effect (not draining is the default)." },
    { "rpmerge", PVR_DEBUG_RPMERGE,
      "Run consecutive render passes of one render pass object over the same framebuffer as one render job when that is provably safe." },
+   /* XCLIPSE: render pass merging is the default; "norpmerge" turns it off. */
+   { "norpmerge", PVR_DEBUG_NORPMERGE,
+     "Do not merge consecutive render passes (rpmerge is the default)." },
    DEBUG_NAMED_VALUE_END
 };
 /* clang-format on */
@@ -62,4 +65,10 @@ void pvr_process_debug_variable(void)
 
    if (PVR_IS_DEBUG_SET(DUMP_CONTROL_STREAM))
       PVR_DEBUG_SET(TRACK_BOS);
+
+   /* XCLIPSE: on by default (this common file has no DDK define). GE8320 phone A/B (results/driver1/int1/rpm): 0.32-0.85x wall time on load and
+    * don't-care passes, clears unchanged; renderpass dEQP unchanged with the flag on.
+    */
+   if (!PVR_IS_DEBUG_SET(NORPMERGE))
+      PVR_DEBUG_SET(RPMERGE);
 }

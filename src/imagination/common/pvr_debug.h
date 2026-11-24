@@ -40,6 +40,7 @@ extern uint32_t PVR_DEBUG;
 #define PVR_DEBUG_INFO BITFIELD_BIT(3)
 #define PVR_DEBUG_DRAIN BITFIELD_BIT(4)
 #define PVR_DEBUG_RPMERGE BITFIELD_BIT(5)
+#define PVR_DEBUG_NORPMERGE BITFIELD_BIT(6)
 
 void pvr_process_debug_variable(void);
 
