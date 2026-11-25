@@ -840,8 +840,12 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
        */
 
       for (unsigned var = 0; var < num_vars; ++var) {
+         /* XCLIPSE: a plain loop starts with its first instruction (no prologue in front of it): a variable defined before
+          * the loop whose last linear use is that first instruction (a loop-carried counter read at the top and
+          * rewritten at the bottom) is live around the back edge too. With `>` it kept a register that the loop's own
+          * values (the incremented counter) were then given, and the counter update was lost (nested while loops hang). */
          if (live_ranges[var].start < loop_start_index &&
-             live_ranges[var].end > loop_start_index &&
+             (loop->plain ? live_ranges[var].end >= loop_start_index : live_ranges[var].end > loop_start_index) &&
              live_ranges[var].end < loop_end_index) {
             live_ranges[var].end = loop_end_index;
          }

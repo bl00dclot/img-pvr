@@ -40,3 +40,18 @@ stats/lp_mem   -  stats:lp_mem.comp  -c
 stats/lp_call   -  stats:lp_call.comp  -c
 stats/lp_while   -  stats:lp_while.comp  -c
 stats/lp_smp   bench:vert.vert  stats:lp_smp.frag
+# uloop (board 8 device fix): the 14 dEQP-VK.glsl.loops.special cases that failed or flaked on the device (while loops, uniform and dynamic counts); ul_<u|d>_<case>_<vs|fs>: the loop is in that stage
+uloop/u_nested_vs  stats:ul_u_nested_vs.vert  stats:ul_u_nested_vs.frag
+uloop/u_nested_fs  stats:ul_u_nested_fs.vert  stats:ul_u_nested_fs.frag
+uloop/u_nested_sequence_vs  stats:ul_u_nested_sequence_vs.vert  stats:ul_u_nested_sequence_vs.frag
+uloop/u_nested_sequence_fs  stats:ul_u_nested_sequence_fs.vert  stats:ul_u_nested_sequence_fs.frag
+uloop/u_nested_tricky_dataflow_1_vs  stats:ul_u_nested_tricky_dataflow_1_vs.vert  stats:ul_u_nested_tricky_dataflow_1_vs.frag
+uloop/u_nested_tricky_dataflow_1_fs  stats:ul_u_nested_tricky_dataflow_1_fs.vert  stats:ul_u_nested_tricky_dataflow_1_fs.frag
+uloop/u_nested_tricky_dataflow_2_vs  stats:ul_u_nested_tricky_dataflow_2_vs.vert  stats:ul_u_nested_tricky_dataflow_2_vs.frag
+uloop/u_nested_tricky_dataflow_2_fs  stats:ul_u_nested_tricky_dataflow_2_fs.vert  stats:ul_u_nested_tricky_dataflow_2_fs.frag
+uloop/u_no_iterations_vs  stats:ul_u_no_iterations_vs.vert  stats:ul_u_no_iterations_vs.frag
+uloop/u_unconditional_continue_vs  stats:ul_u_unconditional_continue_vs.vert  stats:ul_u_unconditional_continue_vs.frag
+uloop/u_unconditional_continue_fs  stats:ul_u_unconditional_continue_fs.vert  stats:ul_u_unconditional_continue_fs.frag
+uloop/u_vector_counter_fs  stats:ul_u_vector_counter_fs.vert  stats:ul_u_vector_counter_fs.frag
+uloop/d_conditional_continue_fs  stats:ul_d_conditional_continue_fs.vert  stats:ul_d_conditional_continue_fs.frag
+uloop/d_infinite_with_unconditional_break_first_fs  stats:ul_d_infinite_with_unconditional_break_first_fs.vert  stats:ul_d_infinite_with_unconditional_break_first_fs.frag
