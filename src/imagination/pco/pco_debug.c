@@ -70,6 +70,12 @@ static const struct debug_named_value pco_debug_options[] = {
    { "no_divreg", PCO_DEBUG_NO_DIVREG, "XCLIPSE: out of SSA does not carry divergence into registers, so every value read from a register counts as uniform (the old, wrong behaviour; A/B only)." },
    { "no_ifcmp", PCO_DEBUG_NO_IFCMP, "XCLIPSE: an if on a single compare tests a boolean register (compare, then tstz of it) instead of the compare writing p0 (A/B)." },
    { "no_hoistimm", PCO_DEBUG_NO_HOISTIMM, "XCLIPSE: 32-bit literals (imm32 groups) stay inside the loop that uses them, reloaded every iteration (A/B)." },
+   { "no_regcoal",
+     PCO_DEBUG_NO_REGCOAL,
+     "XCLIPSE: keep the redundant register loads (NIR coalescing) and the load copies the pre-RA containment rule removes (A/B)." },
+   { "no_uub",
+     PCO_DEBUG_NO_UUB,
+     "XCLIPSE: no range-based simplification of compares and min/max (nir_opt_uub), so selects the bounds decide stay (A/B)." },
    DEBUG_NAMED_VALUE_END,
 };
 

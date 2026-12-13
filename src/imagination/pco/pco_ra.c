@@ -123,6 +123,202 @@ typedef struct _pco_use {
    pco_ref *ref;
 } pco_use;
 
+/**
+ * \brief True if an instruction either clobbers the caller's registers or is
+ *        a fence this pass does not model.
+ *
+ * \param[in] instr Instruction.
+ * \return True if a register copy must not be removed across it.
+ */
+static bool copy_hazard(pco_instr *instr)
+{
+   /* A call overwrites r0..k with its arguments and its callee's registers
+    * (pco_ra_func() makes everything live across a call interfere with them,
+    * so the removal would still be correct, but the copy is not worth
+    * reasoning about across a call site). FLUSH_DMA is a scheduling fence. */
+   return instr->op == PCO_OP_CALL || instr->op == PCO_OP_FLUSH_DMA;
+}
+
+/**
+ * XCLIPSE: brw-style containment for register loads: `%t = mbyp $r`, whose uses
+ * are all in the same block with nothing writing $r in between, is replaced by
+ * direct reads of $r and deleted.
+ *
+ * This is the pre-RA copy coalescing Intel's brw does before register
+ * allocation (brw_fs_register_coalesce): a copy is a candidate only when it is
+ * an unpredicated move between two virtual registers, and it is removed only
+ * when the destination does not interfere with the source, which makes the two
+ * the same variable; the uses are then rewired and the move deleted. The gate
+ * here is the structural form of that containment instead of an interference
+ * test: a pco live range is one [start, end] interval over the linear
+ * instruction order (pco_ra_func()), so a register written more than once has
+ * a range with holes in it that the interference test cannot see, and
+ * "the destination does not interfere" cannot tell a single-write window from
+ * a register that is rewritten between the copy and its use.
+ *
+ * "The copy's result is live from the copy to its last use, in one block, and
+ * nothing writes the register in between" is containment that can be proved: a
+ * block has no branch inside it, so no path from the copy to a use exists that
+ * the linear walk below does not see, and a loop back edge cannot reach a use
+ * either (the copy re-executes in front of it every iteration). Every use then
+ * reads exactly the value the copy produced, so the substitution changes which
+ * register the consumers name and nothing else: no instruction is added, and
+ * no encoding changes (an SSA temp and a virtual register are both allocated as
+ * temps, and a shared exec condition is kept on the instruction, not the ref).
+ *
+ * The gap this covers is the one a NIR pass cannot: a load whose register is
+ * written in more than one place (a join block reading a phi register) has no
+ * single value to name in NIR, but its uses here are all in one block and the
+ * register is not written in that window. Sources of vec/comp are left out (the
+ * vector builder tracks its own SSA sources).
+ *
+ * PCO_DEBUG=no_regcoal (bit 38) keeps the copies.
+ *
+ * \param[in,out] func Function.
+ * \return True if a copy was removed.
+ */
+static bool pco_ra_coalesce_load_copies(pco_func *func)
+{
+   if (PCO_DEBUG(NO_REGCOAL))
+      return false;
+
+   bool progress = false;
+   unsigned num_ssas = func->next_ssa;
+
+   if (!num_ssas)
+      return false;
+
+   /* Uses of each SSA dest. */
+   struct util_dynarray *uses = rzalloc_array_size(NULL, sizeof(*uses), num_ssas);
+   BITSET_WORD *used_by_if = rzalloc_array_size(uses,
+                                                sizeof(*used_by_if),
+                                                BITSET_WORDS(num_ssas));
+
+   for (unsigned u = 0; u < num_ssas; ++u)
+      util_dynarray_init(&uses[u], uses);
+
+   pco_foreach_instr_in_func (instr, func) {
+      pco_foreach_instr_src_ssa (psrc, instr) {
+         pco_use use = {
+            .instr = instr,
+            .ref = psrc,
+         };
+
+         util_dynarray_append(&uses[psrc->val], use);
+      }
+   }
+
+   pco_foreach_vreg_ssa_if_in_func (pif, func) {
+      if (pco_ref_is_ssa(pif->cond))
+         BITSET_SET(used_by_if, pif->cond.val);
+   }
+
+   pco_foreach_block_in_func (block, func) {
+      pco_foreach_instr_in_block_safe (mov, block) {
+         /* Only the copy a load_reg becomes (trans_reg_intr()); a pseudo mov
+          * has already been propagated by pco_opt(). */
+         if (mov->op != PCO_OP_MBYP || mov->num_dests != 1 ||
+             mov->num_srcs != 1)
+            continue;
+
+         pco_ref dest = mov->dest[0];
+         pco_ref src = mov->src[0];
+
+         if (!pco_ref_is_ssa(dest) || !pco_ref_is_vreg(src))
+            continue;
+
+         if (pco_ref_has_mods_set(dest) || pco_ref_has_mods_set(src))
+            continue;
+
+         if (pco_ref_get_chans(dest) != pco_ref_get_chans(src) ||
+             pco_ref_get_bits(dest) != pco_ref_get_bits(src))
+            continue;
+
+         if ((pco_instr_has_olchk(mov) && pco_instr_get_olchk(mov)) ||
+             (pco_instr_has_atom(mov) && pco_instr_get_atom(mov)) ||
+             (pco_instr_has_end(mov) && pco_instr_get_end(mov)) ||
+             (pco_instr_has_rpt(mov) && pco_instr_get_rpt(mov) != 1))
+            continue;
+
+         /* A predicated copy writes for some instances only; the instances it
+          * skips would read the register's old value instead of the copy's. */
+         if (!pco_instr_has_default_exec(mov))
+            continue;
+
+         /* A branch condition is lowered differently from a value (uniform
+          * branch, plain if, predication): leave those to pco_cf. */
+         if (BITSET_TEST(used_by_if, dest.val))
+            continue;
+
+         struct util_dynarray *dest_uses = &uses[dest.val];
+         if (!dest_uses->size)
+            continue;
+
+         /* All uses must be in this block. */
+         unsigned last_index = mov->index;
+         bool contained = true;
+         util_dynarray_foreach (dest_uses, pco_use, use) {
+            if (use->instr->parent_block != block ||
+                use->instr->index <= mov->index) {
+               contained = false;
+               break;
+            }
+
+            /* The vector builder keeps its own source bookkeeping
+             * (preproc_vecs() clones an SSA source used by more than one
+             * element); a virtual register source would skip that, and the vec
+             * path is the one place in this file already marked as fragile
+             * ("vec handling bug" in pco_ra()). Leave its sources alone. */
+            if (use->instr->op == PCO_OP_VEC || use->instr->op == PCO_OP_COMP) {
+               contained = false;
+               break;
+            }
+
+            last_index = MAX2(last_index, use->instr->index);
+         }
+
+         if (!contained)
+            continue;
+
+         /* ... and nothing in between may write the register or fence. */
+         for (pco_instr *i = pco_next_instr(mov); i; i = pco_next_instr(i)) {
+            if (i->index > last_index)
+               break;
+
+            bool written = false;
+            pco_foreach_instr_dest_vreg (pdest, i)
+               written |= pdest->val == src.val;
+
+            if (written || copy_hazard(i)) {
+               contained = false;
+               break;
+            }
+         }
+
+         if (!contained)
+            continue;
+
+         util_dynarray_foreach (dest_uses, pco_use, use) {
+            pco_ref repl = src;
+            pco_ref_xfer_mods(&repl, use->ref, false);
+            *use->ref = repl;
+         }
+
+         pco_instr_delete(mov);
+         dest_uses->size = 0;
+         progress = true;
+      }
+   }
+
+   for (unsigned u = 0; u < num_ssas; ++u)
+      util_dynarray_fini(&uses[u]);
+
+   ralloc_free(used_by_if);
+   ralloc_free(uses);
+
+   return progress;
+}
+
 static bool preproc_vecs(pco_func *func)
 {
    bool progress = false;
@@ -1313,6 +1509,14 @@ bool pco_ra(pco_shader *shader)
    /* Instruction indices need to be ordered for live ranges. */
    pco_index(shader, false);
 
+   /* XCLIPSE: remove the register copies that can read the register directly,
+    * before the live ranges below are computed from what is left. */
+   bool coalesced = false;
+   pco_foreach_func_in_shader (ra_func, shader)
+      coalesced |= pco_ra_coalesce_load_copies(ra_func);
+   if (coalesced)
+      pco_index(shader, false);
+
    unsigned max_temps = rogue_get_temps(shader->ctx->dev_info);
    unsigned opt_temps = rogue_get_optimal_temps(shader->ctx->dev_info);
    bool alloc_max = PCO_DEBUG(RA_SKIP_OPT);
@@ -1356,7 +1560,7 @@ bool pco_ra(pco_shader *shader)
    }
 
    /* Perform register allocation for each function, callees first (XCLIPSE: subroutines). */
-   bool progress = false;
+   bool progress = coalesced;
    unsigned pending = list_length(&shader->funcs);
    while (pending) {
    unsigned before = pending;

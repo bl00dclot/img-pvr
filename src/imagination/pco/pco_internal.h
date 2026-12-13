@@ -100,6 +100,9 @@ enum pco_debug {
    PCO_DEBUG_NO_DIVREG = BITFIELD64_BIT(35),
    PCO_DEBUG_NO_IFCMP = BITFIELD64_BIT(36),
    PCO_DEBUG_NO_HOISTIMM = BITFIELD64_BIT(37),
+   /* Board 9, lane moves. */
+   PCO_DEBUG_NO_REGCOAL = BITFIELD64_BIT(38),
+   PCO_DEBUG_NO_UUB = BITFIELD64_BIT(39),
 };
 
 extern uint64_t pco_debug;
@@ -1894,6 +1897,7 @@ bool pco_nir_lower_variables(nir_shader *shader, bool inputs, bool outputs);
 bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
 
 void pco_nir_analyze_ubo_ranges(nir_shader *shader, pco_data *data);
+bool pco_nir_coalesce_regs(nir_shader *shader);
 bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs);
 bool pco_nir_point_size(nir_shader *shader);
 bool pco_nir_point_size_xfb(nir_shader *shader);

@@ -569,6 +569,18 @@ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool alge
          NIR_PASS(progress, nir, pco_nir_lower_algebraic);
       }
 
+      /* XCLIPSE: the same proof the bounded if/else trees use (bit 30), applied
+       * to the conditions that are left: a compare, min/max, shift or multiply
+       * whose result nir_unsigned_upper_bound() decides becomes a constant, so
+       * the bcsel or if it gates folds to one arm and the select group goes
+       * (PCO_DEBUG=no_uub, bit 39). Generic NIR; .opt_imul is left off so that
+       * the imul widths the address path relies on are unchanged. */
+      if (!PCO_DEBUG(NO_UUB))
+         NIR_PASS(progress,
+                  nir,
+                  nir_opt_uub,
+                  &(nir_opt_uub_options){ .opt_imul = false });
+
       NIR_PASS(progress, nir, nir_opt_constant_folding);
 
       nir_load_store_vectorize_options vectorize_opts = {
@@ -1286,6 +1298,11 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
    NIR_PASS(progress, nir, nir_opt_rematerialize_compares);
    if (progress)
       NIR_PASS(_, nir, nir_opt_dce);
+
+   /* XCLIPSE: the register loads a block repeats become one (or none), so that
+    * nir_trivialize_registers() and the allocator have one copy to delete
+    * instead of N (PCO_DEBUG=no_regcoal, bit 38). */
+   NIR_PASS(_, nir, pco_nir_coalesce_regs);
 
    NIR_PASS(_, nir, nir_trivialize_registers);
 
