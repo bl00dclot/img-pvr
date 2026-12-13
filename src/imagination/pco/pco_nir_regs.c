@@ -72,33 +72,46 @@ static bool all_uses_in_block(nir_def *def, nir_block *block)
  *
  * A register with no store, with more than one, or with an indirect or partial
  * one is left NULL: its value at a read cannot be named by one SSA def.
+ *
+ * The declarations are collected from every block, not with
+ * nir_foreach_reg_decl(): that helper walks the start block only, because
+ * nir_trivialize_registers() (which runs after this pass) has not moved them
+ * there yet.
  */
 static void find_single_reg_stores(nir_function_impl *impl,
                                    nir_intrinsic_instr **store_of,
                                    bool *readable)
 {
-   nir_foreach_reg_decl (decl, impl) {
-      unsigned index = decl->def.index;
-      nir_intrinsic_instr *only = NULL;
-      bool usable = true;
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
 
-      nir_foreach_reg_store (store, decl) {
-         if (only != NULL || store->intrinsic != nir_intrinsic_store_reg ||
-             nir_intrinsic_base(store) ||
-             nir_intrinsic_write_mask(store) !=
-                nir_component_mask(nir_intrinsic_num_components(decl))) {
-            usable = false;
-            break;
+         nir_intrinsic_instr *decl = nir_instr_as_intrinsic(instr);
+         if (decl->intrinsic != nir_intrinsic_decl_reg)
+            continue;
+
+         nir_intrinsic_instr *only = NULL;
+         bool usable = true;
+
+         nir_foreach_reg_store (store, decl) {
+            if (only != NULL || store->intrinsic != nir_intrinsic_store_reg ||
+                nir_intrinsic_base(store) ||
+                nir_intrinsic_write_mask(store) !=
+                   nir_component_mask(nir_intrinsic_num_components(decl))) {
+               usable = false;
+               break;
+            }
+
+            only = store;
          }
 
-         only = store;
+         if (!usable || only == NULL)
+            continue;
+
+         store_of[decl->def.index] = only;
+         readable[decl->def.index] = value_is_propagatable(only->src[0].ssa);
       }
-
-      if (!usable || only == NULL)
-         continue;
-
-      store_of[index] = only;
-      readable[index] = value_is_propagatable(only->src[0].ssa);
    }
 }
 
@@ -108,18 +121,23 @@ static void find_single_reg_stores(nir_function_impl *impl,
  * \param[in,out] block Block.
  * \param[in,out] known Map from register (decl_reg def) to the SSA def whose
  *                      value is in it. Empty at block entry and at block exit.
+ * \param[in,out] wrote Map from the same registers to the store_reg that put
+ *                      that value there, or an empty entry when it came from an
+ *                      earlier load in the block.
  * \param[in] store_of Single writer of each register (find_single_reg_stores()).
  * \param[in] readable Whether that writer's value can be propagated.
  * \return True if the block was modified.
  */
 static bool coalesce_block(nir_block *block,
                            struct hash_table *known,
+                           struct hash_table *wrote,
                            nir_intrinsic_instr **store_of,
                            bool *readable)
 {
    bool progress = false;
 
    _mesa_hash_table_clear(known, NULL);
+   _mesa_hash_table_clear(wrote, NULL);
 
    nir_foreach_instr_safe (instr, block) {
       if (instr->type != nir_instr_type_intrinsic)
@@ -133,6 +151,7 @@ static bool coalesce_block(nir_block *block,
        * register read folded across a barrier would couple the two. */
       if (intr->intrinsic == nir_intrinsic_barrier) {
          _mesa_hash_table_clear(known, NULL);
+         _mesa_hash_table_clear(wrote, NULL);
          continue;
       }
 
@@ -141,6 +160,7 @@ static bool coalesce_block(nir_block *block,
       if (intr->intrinsic == nir_intrinsic_load_reg_indirect ||
           intr->intrinsic == nir_intrinsic_store_reg_indirect) {
          _mesa_hash_table_clear(known, NULL);
+         _mesa_hash_table_clear(wrote, NULL);
          continue;
       }
 
@@ -152,10 +172,13 @@ static bool coalesce_block(nir_block *block,
                       nir_component_mask(num_components);
 
          if (whole && !nir_intrinsic_base(intr) &&
-             value_is_propagatable(intr->src[0].ssa))
+             value_is_propagatable(intr->src[0].ssa)) {
             _mesa_hash_table_insert(known, reg, intr->src[0].ssa);
-         else
+            _mesa_hash_table_insert(wrote, reg, intr);
+         } else {
             _mesa_hash_table_remove_key(known, reg);
+            _mesa_hash_table_remove_key(wrote, reg);
+         }
 
          continue;
       }
@@ -201,18 +224,28 @@ static bool coalesce_block(nir_block *block,
             stable = true;
          }
       } else {
-         /* A writer was seen in this block: the value is the same for the rest
-          * of the block, and for every block the uses are in too when the
-          * register has no other writer anywhere. */
-         stable = store_of[reg->index] != NULL && readable[reg->index];
+         /* The value was written in this block by the register's own (single)
+          * writer, so no path from here to any use can change it: the uses may
+          * be in other blocks too. A value that only came from an earlier load
+          * is not enough for that — a loop reads a register at the top and
+          * writes it at the bottom, and the next iteration's write is on the
+          * path to a use the first load dominates. */
+         struct hash_entry *wrote_entry =
+            _mesa_hash_table_search(wrote, reg);
+         nir_intrinsic_instr *from = NULL;
+         if (wrote_entry != NULL)
+            from = wrote_entry->data;
+
+         stable = from != NULL && store_of[reg->index] == from &&
+                  readable[reg->index];
       }
 
       if (value == NULL)
          continue;
 
       /* Rewriting a use in another block is only safe when the register's
-       * value cannot change on the way there (one writer, dominating this
-       * block); within the block the map is enough. */
+       * value cannot change on the way there; within the block the map is
+       * enough. */
       if (stable || all_uses_in_block(&intr->def, block)) {
          nir_foreach_use_including_if_safe (use, &intr->def)
             nir_src_rewrite(use, value);
@@ -223,8 +256,11 @@ static bool coalesce_block(nir_block *block,
       }
 
       /* Otherwise this load is the value in the register from here on: later
-       * loads of the same register in this block collapse onto it. */
+       * loads of the same register in this block collapse onto it. Its origin
+       * is a load, not the register's writer, so a later load may only fold
+       * into it within this block. */
       _mesa_hash_table_insert(known, reg, &intr->def);
+      _mesa_hash_table_insert(wrote, reg, NULL);
    }
 
    return progress;
@@ -243,14 +279,19 @@ static bool coalesce_block(nir_block *block,
  * a load that is already known to read it, so the block ends up with one read
  * of the register instead of several, or with none at all.
  *
- * Two cases are distinguished, because only the second needs a global proof:
+ * Two cases are distinguished, because only one of them needs a global proof:
  *
  *  - The value was seen in this block (a store, or an earlier load that was
  *    itself kept): every use in the block reads the same value, because a
- *    block has no branch in it.
- *  - The value comes from a block that dominates this one and is the register's
- *    only writer in the function: no path from it to any use of the load can
- *    write the register, so the uses may be in other blocks too.
+ *    block has no branch in it. Uses in other blocks are rewritten only when
+ *    the store that put the value there is the register's only writer: the
+ *    register cannot change on the way, so every later read sees it too. An
+ *    earlier load is not that proof — a loop reads a register at the top and
+ *    writes it at the bottom, and the next iteration's write is on the path to
+ *    a use that the top load dominates.
+ *  - The value comes from a *different* block that dominates this one and that
+ *    stores the register once in the whole function: no path from it to any
+ *    use of the load can write the register, so its uses may be elsewhere.
  *
  * The counterpart direction of the same idea (uses of the stored value after
  * the store rewritten into a load, shrinking the value's live range to the
@@ -264,18 +305,22 @@ static bool coalesce_block(nir_block *block,
  * `assert(func->next_vreg == dest.val)`), so a declaration that disappears
  * breaks the numbering of every later one.
  *
- * Safety, by construction:
+ * Safety, by construction. A load copies the register, so the load's value and
+ * the register's value are equal at the load; the only thing to prove is that
+ * no store to the register lies between the load and a use.
+ *
  *  - the map starts empty in every block, so no rewrite ever uses a value from
  *    a block that does not dominate the load;
  *  - a store clears the entry it writes, so the value is unchanged between the
  *    store and the use in that block;
  *  - an indirect access or a barrier clears the whole map;
  *  - a use outside the load's block is only rewritten when the register has a
- *    single writer and that writer's block dominates the load, and the only
- *    blocks between the writer and the use therefore cannot write it;
- *  - a loop back edge cannot break the second case: with one writer, every
- *    iteration writes it in that same block, and the load is only rewritten to
- *    that writer's value when the writer dominates it.
+ *    single writer, and that writer is either in the load's block in front of
+ *    it or in a block that dominates the load: no path from the writer to the
+ *    use can write the register;
+ *  - a loop back edge cannot break that: with one writer, every iteration
+ *    writes it in that block, and the load is only folded when the writer is
+ *    in front of it in its own block or dominates it.
  * Divergence is not affected (the rewritten uses read the def that was stored)
  * and pco_trans_nir() re-runs nir_divergence_analysis() over the result.
  *
@@ -299,13 +344,16 @@ bool pco_nir_coalesce_regs(nir_shader *shader)
          rzalloc_array(impl, nir_intrinsic_instr *, impl->ssa_alloc);
       bool *readable = rzalloc_array(impl, bool, impl->ssa_alloc);
       struct hash_table *known = _mesa_pointer_hash_table_create(NULL);
+      struct hash_table *wrote = _mesa_pointer_hash_table_create(NULL);
       bool impl_progress = false;
 
       find_single_reg_stores(impl, store_of, readable);
 
       nir_foreach_block (block, impl)
-         impl_progress |= coalesce_block(block, known, store_of, readable);
+         impl_progress |= coalesce_block(block, known, wrote,
+                                         store_of, readable);
 
+      _mesa_hash_table_destroy(wrote, NULL);
       _mesa_hash_table_destroy(known, NULL);
 
       progress |= nir_progress(impl_progress, impl, nir_metadata_control_flow);
