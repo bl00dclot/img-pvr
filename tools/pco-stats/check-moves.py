@@ -7,8 +7,9 @@ before/after are tools/pco-stats/run.sh result files (one line per shader/stage:
 `name stage stat=value ...`). Exit status 1 means the stop rule fired and the
 change must be reverted; 0 means every check passed.
 
--i  also require the two files to be byte-identical (the kill-bit check: the
-    base tree against this tree built with PCO_DEBUG=no_regcoal,no_uub).
+-i  only check that the two files are byte-identical (the kill-bit check: the base
+    tree against this tree built with PCO_DEBUG=no_regcoal,no_uub). The delta
+    checks below are skipped, because an identical file has no delta by design.
 -t  additionally print the full per-shader table (default: only what changed).
 
 Stops:
@@ -51,7 +52,7 @@ def main():
     ap.add_argument("before")
     ap.add_argument("after")
     ap.add_argument("-i", action="store_true",
-                    help="require the two files to be byte-identical")
+                    help="only check that the two files are byte-identical")
     ap.add_argument("-t", action="store_true", help="print every shader")
     a = ap.parse_args()
 
@@ -62,8 +63,13 @@ def main():
             b_raw = f.read()
         with open(a.after, "rb") as f:
             n_raw = f.read()
-        if b_raw != n_raw:
-            stops.append("kill-bit check: the files differ (a PCO_DEBUG bit leaks)")
+        if b_raw == n_raw:
+            print("identical: the bits restore the base tree exactly")
+            return 0
+
+        print("\nSTOP — revert the commit:")
+        print("  - kill-bit check: the files differ (a PCO_DEBUG bit leaks)")
+        return 1
 
     b, n = load(a.before), load(a.after)
     keys = sorted(set(b) & set(n))
