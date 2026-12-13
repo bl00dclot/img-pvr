@@ -17,7 +17,9 @@ L=/data/local/tmp/l7                # deqp-runner tree: deqp-vk, skips-dev.txt, 
 G=/data/local/tmp/s0/b2             # gputrace.sh, trace-session.sh (older lane dir, still on the device)
 S=${SERIAL:-IF756TSCHMCQOJYL}
 OUT=$W/results/ubrfast-20261213     # host results; nothing here writes to git
-CORPUS=$W/results/corpus-port       # -c DIR: DIR/corpus.txt (same format) + DIR/spv/*.spv; not in the repo
+CORPUS=$W/results/corpus-port       # does not exist on this host: the operator must produce DIR/corpus.txt
+                                    # (same format as tools/pco-stats/corpus.txt) and DIR/spv/*.spv first;
+                                    # -c names DIR, not a file, and run.sh copies DIR/spv/*.spv into the container
 mkdir -p "$OUT"
 
 # ---------------------------------------------------------------- 0. build (operator, not a subagent)
@@ -35,8 +37,20 @@ mkdir -p "$OUT"
 #   cd /var/tmp/wt-beatgl-base && tools/pco-stats/run.sh -c "$CORPUS" "$OUT/corpus-port-base.txt"
 #   cd $W && tools/pco-stats/run.sh -c "$CORPUS" "$OUT/corpus-port-bits-on.txt"     # default: features on
 #   (one line) cd $W && PCO_DEBUG=no_selbound,no_lazytobj,no_ubrplain,no_ubrfast,no_cscheck,no_uloop,no_divreg,no_ifcmp,no_hoistimm,no_litshared tools/pco-stats/run.sh -c "$CORPUS" "$OUT/corpus-port-bits-off.txt"
-#   diff "$OUT/corpus-port-base.txt" "$OUT/corpus-port-bits-off.txt"   # STOP if not empty: a kill bit leaks.
-#   diff "$OUT/corpus-port-base.txt" "$OUT/corpus-port-bits-on.txt"    # record of what the stack changes.
+# Compare on "name stage" (the first two fields), not on the whole file. run.sh always also runs the built-in
+# tools/pco-stats/corpus.txt, and 10 of its lines (corpus.txt:31-41: stats/malu1, malu4, lp_cont, lp_nest, lp_div,
+# lp_divbrk, lp_inif, lp_mem, lp_call, lp_while) carry -c; the base tool at afa5ce4 has no -c option (its option
+# loop ends in `goto usage; return 1`, pco_stats.c:656-686 at afa5ce4), so run.sh prints FAIL for those and leaves
+# them out of base.txt. Keep only lines whose name+stage exists in both files (this also drops FS-only lines,
+# which 048dbaa's rev_link change touches only on this branch):
+# (each awk below is one line: the pattern reads A for its keys, then prints B's lines whose key is in A)
+#   awk 'NR==FNR { k[$1" "$2]; next } (($1" "$2) in k)' "$OUT/corpus-port-base.txt" "$OUT/corpus-port-bits-off.txt" | sort > "$OUT/bits-off.shared.txt"
+#   awk 'NR==FNR { k[$1" "$2]; next } (($1" "$2) in k)' "$OUT/corpus-port-bits-off.txt" "$OUT/corpus-port-base.txt" | sort > "$OUT/base.shared.txt"
+#   diff "$OUT/base.shared.txt" "$OUT/bits-off.shared.txt"   # STOP if not empty: a kill bit leaks.
+#   awk 'NR==FNR { k[$1" "$2]; next } (($1" "$2) in k)' "$OUT/corpus-port-base.txt" "$OUT/corpus-port-bits-on.txt" | sort > "$OUT/bits-on.shared.txt"
+#   diff "$OUT/base.shared.txt" "$OUT/bits-on.shared.txt"    # record of what the stack changes (expected non-empty).
+# A difference on a shared line is only a kill-bit leak if that shader is reached by a kill-bitted feature:
+# 075bbc2, 0b0f5c3, 5825228 and 4ad626c have no PCO_DEBUG use at all, so name them before blaming a bit.
 # (PCO_DEBUG is forwarded into the run.sh container; -b selects the host build dir, default build-host.)
 # Also record the static counts for the first-build table (igrps, temps, spills) and compare with int3's
 # 33976 -> 33949 on 134 stages and ubrfast's +332 on the pre-int3 corpus (reference only).
