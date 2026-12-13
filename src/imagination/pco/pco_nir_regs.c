@@ -126,13 +126,17 @@ static void find_single_reg_stores(nir_function_impl *impl,
  *                      earlier load in the block.
  * \param[in] store_of Single writer of each register (find_single_reg_stores()).
  * \param[in] readable Whether that writer's value can be propagated.
+ * \param[in] has_indirect Whether the function has any indirect register
+ *                         access: one can write any register at run time, so
+ *                         no cross-block proof holds past it.
  * \return True if the block was modified.
  */
 static bool coalesce_block(nir_block *block,
                            struct hash_table *known,
                            struct hash_table *wrote,
                            nir_intrinsic_instr **store_of,
-                           bool *readable)
+                           bool *readable,
+                           bool has_indirect)
 {
    bool progress = false;
 
@@ -217,7 +221,7 @@ static bool coalesce_block(nir_block *block,
           * may be in front of it (a loop reading its counter at the top and
           * writing it at the bottom). */
          nir_intrinsic_instr *store = store_of[reg->index];
-         if (store != NULL && readable[reg->index] &&
+         if (store != NULL && readable[reg->index] && !has_indirect &&
              store->instr.block != block &&
              nir_block_dominates(store->instr.block, block)) {
             value = store->src[0].ssa;
@@ -349,9 +353,24 @@ bool pco_nir_coalesce_regs(nir_shader *shader)
 
       find_single_reg_stores(impl, store_of, readable);
 
+      /* An indirect store names its register at run time, so a register's
+       * single static writer is not its only writer: the cross-block
+       * propagation is disabled for the whole function when one exists. The
+       * in-block map is still cleared at each one by coalesce_block(). */
+      bool has_indirect = false;
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_op op = nir_instr_as_intrinsic(instr)->intrinsic;
+            has_indirect |= op == nir_intrinsic_load_reg_indirect ||
+                            op == nir_intrinsic_store_reg_indirect;
+         }
+      }
+
       nir_foreach_block (block, impl)
          impl_progress |= coalesce_block(block, known, wrote,
-                                         store_of, readable);
+                                         store_of, readable, has_indirect);
 
       _mesa_hash_table_destroy(wrote, NULL);
       _mesa_hash_table_destroy(known, NULL);
