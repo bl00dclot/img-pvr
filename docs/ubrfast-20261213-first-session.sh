@@ -16,7 +16,9 @@ D=/data/local/tmp/lane-ubrfast      # device dir, created by adb shell (never by
 L=/data/local/tmp/l7                # deqp-runner tree: deqp-vk, skips-dev.txt, baseline-fails.txt, vk-default/*.txt, all-cases.txt
 G=/data/local/tmp/s0/b2             # gputrace.sh, trace-session.sh (older lane dir, still on the device)
 S=${SERIAL:-IF756TSCHMCQOJYL}
-OUT=$W/results/ubrfast-20261213     # host results (create if a results dir is wanted; nothing here writes to git)
+OUT=$W/results/ubrfast-20261213     # host results; nothing here writes to git
+CORPUS=$W/results/corpus-port       # -c DIR: DIR/corpus.txt (same format) + DIR/spv/*.spv; not in the repo
+mkdir -p "$OUT"
 
 # ---------------------------------------------------------------- 0. build (operator, not a subagent)
 # tools/pco-stats runs on the host and is the first falsifier for "kill bits change nothing but their feature".
@@ -25,11 +27,17 @@ OUT=$W/results/ubrfast-20261213     # host results (create if a results dir is w
 #   md5sum build-armv7-ddk113/stripped/libvulkan_powervr.so     # record it
 #   unzip -l dist/img-pvr-*-armv7-ddk113.zip                    # record it
 #
-# Host corpus with every kill bit and without (byte-identical expected; cmp, not eyeball):
-#   cd $W && tools/pco-stats/run.sh -c $OUT/corpus-port         # or the tree's corpus path
-#   PCO_DEBUG=no_selbound,no_lazytobj,no_ubrplain,no_cscheck,no_uloop,no_divreg,no_ifcmp,no_hoistimm,no_litshared,no_ubrfast \
-#     tools/pco-stats/run.sh -c $OUT/corpus-port
-#   diff $OUT/corpus-port/*.txt                                 # STOP if not empty: a kill bit is not a kill bit.
+# Host corpus. run.sh takes the out file as its positional argument; -c is an extra corpus DIRECTORY holding
+# corpus.txt and spv/ (produced once from the private corpus; see tools/pco-stats/README.md).
+# The identity check is against the BASE tree, not against this tree with the bits clear (the bits clear is the
+# feature-on default and must differ where a feature fires):
+#   git worktree add /var/tmp/wt-beatgl-base afa5ce4   (or any checkout of the beatgl tree; build it the same way)
+#   cd /var/tmp/wt-beatgl-base && tools/pco-stats/run.sh -c "$CORPUS" "$OUT/corpus-port-base.txt"
+#   cd $W && tools/pco-stats/run.sh -c "$CORPUS" "$OUT/corpus-port-bits-on.txt"     # default: features on
+#   (one line) cd $W && PCO_DEBUG=no_selbound,no_lazytobj,no_ubrplain,no_ubrfast,no_cscheck,no_uloop,no_divreg,no_ifcmp,no_hoistimm,no_litshared tools/pco-stats/run.sh -c "$CORPUS" "$OUT/corpus-port-bits-off.txt"
+#   diff "$OUT/corpus-port-base.txt" "$OUT/corpus-port-bits-off.txt"   # STOP if not empty: a kill bit leaks.
+#   diff "$OUT/corpus-port-base.txt" "$OUT/corpus-port-bits-on.txt"    # record of what the stack changes.
+# (PCO_DEBUG is forwarded into the run.sh container; -b selects the host build dir, default build-host.)
 # Also record the static counts for the first-build table (igrps, temps, spills) and compare with int3's
 # 33976 -> 33949 on 134 stages and ubrfast's +332 on the pre-int3 corpus (reference only).
 
@@ -69,7 +77,7 @@ deqp() {                                   # deqp <driver-dir> <tag> <runner arg
 #   glsl.indexing                                       ref 760
 #   glsl.operator 1/3                                   ref 1210 Pass
 #   glsl.builtin (full)                                 ref 2131 (37 Fail in both drivers, known baseline)
-#   compute 1/10                                        ref 3527 (61 Pass); sizes 32..256 take no_cscheck, 1..31/48/100 do not
+#   compute 1/10                                        ref 3527 (45 Pass, 3482 Skip); sizes 32..256 take no_cscheck, 1..31/48/100 do not
 #   pipeline.*cache* (cold, warm, and a cache written by a no_litshared run)  ref 7187
 #   draw 1/10 / renderpass 1/5 / renderpass2 1/5 / api 1/100 / synchronization 1/20
 #                                                       ref 3045 / 3173 / - / 2997 / 3017
