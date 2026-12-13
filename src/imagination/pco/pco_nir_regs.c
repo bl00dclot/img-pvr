@@ -95,15 +95,17 @@ static void find_single_reg_stores(nir_function_impl *impl,
          bool usable = true;
 
          nir_foreach_reg_store (store, decl) {
-            if (only != NULL || store->intrinsic != nir_intrinsic_store_reg ||
-                nir_intrinsic_base(store) ||
-                nir_intrinsic_write_mask(store) !=
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(nir_src_use_instr(store));
+
+            if (only != NULL || intr->intrinsic != nir_intrinsic_store_reg ||
+                nir_intrinsic_base(intr) ||
+                nir_intrinsic_write_mask(intr) !=
                    nir_component_mask(nir_intrinsic_num_components(decl))) {
                usable = false;
                break;
             }
 
-            only = store;
+            only = intr;
          }
 
          if (!usable || only == NULL)
