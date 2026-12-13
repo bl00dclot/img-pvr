@@ -1,0 +1,12 @@
+# D4 evaluator fixtures for docs/f16sop-decode-20261213.tool.md.
+# NOT vendor data.  The first two are synthetic bodies built only from the documented field map;
+# the third is the one real body quoted in lanes/vendor6.md:27 (f16 form, RG16F output).
+#
+# Exact command (run from the worktree root):
+#   python3 tools/f16sop_decode.py --bodies docs/f16sop-decode-20261213.fixtures.txt \
+#       --expected 537 --census sop=482,mad=54,f16=1 \
+#       --note "fixtures only; the 537 vendor groups are absent from this tree" \
+#       --max-rows 20 > docs/f16sop-decode-20261213.tool.md
+syn-sop body=32231502c03243051020
+syn-mad body=12345604c0123456789abcdef0
+real-f16 instr=94999905004040

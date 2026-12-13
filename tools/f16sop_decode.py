@@ -16,7 +16,8 @@ What it does
   special 7-byte `f16` form and checks the documented selector (instruction byte 4, bit 2);
 * extracts the fields that the lane reports solved and lists every byte/bit range that is not;
 * evaluates a corpus: per-body rows, a field-assignment matrix, the observed domains of the
-  unresolved bytes, and a K1 percentage under an explicit, documented fit rule.
+  unresolved bytes, and a strict fit percentage under an explicit, documented rule.  K1 is only
+  reported when the full expected corpus is present; the census ceiling is conditional [I].
 
 It makes no claim about hardware behaviour.  A field is only called solved when a local lane note
 or the public ISA lists it; every other bit is reported as unknown, never guessed.
@@ -33,13 +34,15 @@ Corpus formats
 2. JSON Lines.  Required: "tag", "body" or "instr" or "group" (hex).  Optional: "form"
    (sop|mad|f16), "source" and "slots" (a mapping a..h -> slot name such as "S0" or "S0.E1",
    used to test the operand enum when the capture decoder supplied it).
-3. Raw dumps: `--dump FILE[@OFFSET]` walks one header chain from OFFSET.  `--auto-scan` searches
-   for the best chain that contains at least one F16SOP group and ends with the end bit.
+3. Raw dumps: `--dump FILE[@OFFSET]` walks one header chain from OFFSET.  `--auto-scan` finds
+   every non-overlapping chain that contains at least one F16SOP group and ends with the end bit.
+   `--dedup` evaluates one occurrence per distinct group/body (the lane census is distinct groups).
 
 Fit rule (used for K1)
 ----------------------
 `fit_envelope`: the body has the form's length, opcode 0x94, phase 0 (`oporg = 0`), the selector
-bit agrees with the form, and every *solved* field is inside its documented domain.
+bit agrees with the form, and every *solved* field is inside its documented domain.  Unsolved
+bits that are merely assumed (`B8[7:6]`, `B8[3:2]` under the 0x33 abs mask) do not fail it.
 
 `fit_assignment`: additionally, (a) the form is `sop` (the `mad` and `f16` bodies have no solved
 field assignment), (b) no operand code is one of the known aliases {2, 7, 9}, and (c) every
@@ -47,13 +50,13 @@ still-unexplained slice that varies between bodies is absent (a slice that is co
 whole corpus is recorded as an observed constant, which the project's own rule allows to name).
 Bodies with all three conditions are "explained by one field assignment".  This is deliberately
 strict: it answers "can an encoder be written from this field map", not "does the group layout
-parse".
+parse".  The census ceiling is a conditional upper bound [I], not a K1 result.
 
 Usage
 -----
     python3 tools/f16sop_decode.py --selftest
     python3 tools/f16sop_decode.py --bodies corpus.txt --markdown
-    python3 tools/f16sop_decode.py --corpus results/vendor6/out2 --auto-scan
+    python3 tools/f16sop_decode.py --corpus results/vendor6/out2 results/vendor6/out --auto-scan --dedup
     python3 tools/f16sop_decode.py --dump code.fs@0x1c0 --json
 """
 
@@ -83,8 +86,8 @@ F16_SAMPLE = bytes.fromhex("94 99 99 05 00 40 40")
 KNOWN_CODES = frozenset([2, 3, 4, 7, 8, 9, 10, 11, 12])
 ALIAS_CODES = {2: "S0-plain / S1", 7: "S4 / S5", 9: "S0.E1 / constant"}
 
-# Abs flag bits named by the lane: body[8] bits 4/5 for a,b and 0/1 for e,f.
-ABS_MASK = 0x33
+# Abs flag bits named by the lane: B8 bits 4/5 for a,b and 0/1 for e,f.  The 0x33 mask used in
+# the report is an assumption about which bits carry the flags, not an envelope legality test.
 
 # Body-relative offsets of the solved nibbles.  `a..d` feed the first product, `e..h` the second.
 OPERAND_OFFSETS = {
@@ -293,20 +296,24 @@ def decode_body(body, form):
             "B2[7:5]": (b2 >> 5) & 7,
             "B3[7:3]": (b3 >> 3) & 0x1F,
             "B7[7:2]": (b7 >> 2) & 0x3F,
+            "B8[7:6]": (b8 >> 6) & 3,
+            "B8[3:2]": (b8 >> 2) & 3,
         }
         rec["unknown"] = {
             "B2[3:2]": "2 bits: round 1 saw body[2]&15 as ONEMINUS, round 3 only bits 0/1",
             "B2[7:5]": "3 bits, not assigned (lane sopblend round 3)",
             "B3[7:3]": "bits 7:3, not assigned; bit 2 is the form selector",
-            "B4": "whole byte, observed 0xc0..0xdf (lane vendor6/sopblend)",
+            "B4": "whole byte, observed 0xc0..0xdf (lane sopblend round 3)",
             "B7[7:2]": "6 bits: round 1 saw body[7]&15 as NEG, round 3 only bits 0/1",
+            "B8[7:6]": "2 bits, not assigned; the 0x33 abs mask assumes these are zero",
+            "B8[3:2]": "2 bits, not assigned; the 0x33 abs mask assumes these are zero",
             "B9": "output-select / rfmt candidate (lane sopblend round 3), not assigned",
         }
         check("jop", solved["jop"] <= 3, str(solved["jop"]))
         check("clamp", solved["clamp"] in (0, 1), str(solved["clamp"]))
-        check("abs-mask", (solved["abs"] & ~ABS_MASK) == 0,
-              "0x%02x outside 0x%02x" % (solved["abs"], ABS_MASK))
-        rec["observed"]["abs_mask"] = solved["abs"] & ABS_MASK
+        # B8[7:6] and B8[3:2] are not solved.  They are reported as observations and as
+        # assignment blockers when they vary; they must not fail the envelope.  The 0x33 mask
+        # is an assumption about which bits carry the four .ABS flags, not a legality test.
         for name in SOP_OPERANDS:
             code = solved[name]
             rec["observed"].setdefault("operand_codes", {})[name] = code
@@ -396,6 +403,17 @@ def decode_bytes(tag, raw, source="", form_hint=None, slots=None):
             g = classify_group(raw, 0, h, hs)
             rec["group"] = g
             rec["form"] = g.get("form")
+            if rec["form"] is None:
+                # A bitwise/control group can carry 0x94 in its first instruction-position byte.
+                rec["body_hex"] = ""
+                rec["solved"] = {}
+                rec["observed"] = {}
+                rec["unknown"] = {"all": "not an F16SOP main group (kind=%s)" % g.get("kind")}
+                rec["checks"] = []
+                rec["fit_envelope"] = False
+                rec["envelope_reasons"] = ["not-f16sop"]
+                rec["assignment_blockers"] = ["not-f16sop"]
+                return rec
             instr = g.get("instruction") or b""
             body = instr[1:]
             dec = decode_body(body, rec["form"])
@@ -590,9 +608,33 @@ def collect_corpus(paths, auto=False):
 # Evaluation
 # ---------------------------------------------------------------------------------------------
 
-def evaluate(recs, expected=0, corpus_note="", census=None):
+def dedup_records(recs):
+    """Keep one occurrence per distinct group/body, preserving first-seen order.
+
+    The lane corpus is 537 *distinct* groups (lanes/vendor6.md:35); a sweep dump contains
+    repeats.  A group is keyed on its full bytes (sources and destination included); a bare
+    body is keyed on form + body bytes because the sources are not present to distinguish it.
+    """
+    seen = {}
+    out = []
+    for r in recs:
+        if r.get("input") == "group" or r.get("group"):
+            key = ("group", r.get("raw_hex"))
+        else:
+            key = ("body", r.get("form"), r.get("body_hex"))
+        if key not in seen:
+            seen[key] = True
+            out.append(r)
+    return out
+
+
+def evaluate(recs, expected=0, corpus_note="", census=None, dedup=False):
+    total_occurrences = len(recs)
+    if dedup:
+        recs = dedup_records(recs)
     total = len(recs)
     forms = collections.Counter(r.get("form") for r in recs)
+    sop_total = forms.get("sop", 0)
     envelope_ok = sum(1 for r in recs if r.get("fit_envelope"))
     all_codes = collections.Counter()
     code_by_pos = {p: collections.Counter() for p in SOP_OPERANDS}
@@ -609,6 +651,8 @@ def evaluate(recs, expected=0, corpus_note="", census=None):
     b2mid = collections.Counter()
     b3hi = collections.Counter()
     b7hi = collections.Counter()
+    b8hi = collections.Counter()
+    b8mid = collections.Counter()
     mad_tail = collections.Counter()
     row_blockers = collections.Counter()
 
@@ -644,6 +688,10 @@ def evaluate(recs, expected=0, corpus_note="", census=None):
                 b3hi[obs["B3[7:3]"]] += 1
             if "B7[7:2]" in obs:
                 b7hi[obs["B7[7:2]"]] += 1
+            if "B8[7:6]" in obs:
+                b8hi[obs["B8[7:6]"]] += 1
+            if "B8[3:2]" in obs:
+                b8mid[obs["B8[3:2]"]] += 1
         if r.get("form") == "mad" and "tail0" in obs:
             mad_tail[(obs.get("tail0"), obs.get("tail1"))] += 1
         for b in r.get("assignment_blockers") or []:
@@ -660,9 +708,11 @@ def evaluate(recs, expected=0, corpus_note="", census=None):
         "B3[7:3]": fixed(b3hi),
         "B4": fixed(b4),
         "B7[7:2]": fixed(b7hi),
+        "B8[7:6]": fixed(b8hi),
+        "B8[3:2]": fixed(b8mid),
         "B9": fixed(b9),
     }
-    global_blockers = [k for k, v in const.items() if not v]
+    global_blockers = [k for k, v in const.items() if sop_total and not v]
 
     assignment_ok = 0
     enum_ok = 0
@@ -728,6 +778,7 @@ def evaluate(recs, expected=0, corpus_note="", census=None):
 
     pct_env = (100.0 * envelope_ok / total) if total else None
     pct_asg = (100.0 * assignment_ok / total) if total else None
+    pct_enum = (100.0 * enum_ok / sop_total) if sop_total else None
 
     census_res = None
     if census:
@@ -741,11 +792,16 @@ def evaluate(recs, expected=0, corpus_note="", census=None):
             "max_assignment_pct": cmax,
             "non_assignable": ctotal - cap,
             "k1_upper_bound": (
-                "FAIL: at most %.1f%% of %d bodies can fit one assignment because %d are in a form "
-                "with no field map" % (cmax, ctotal, ctotal - cap)
+                "CONDITIONAL CEILING [I]: at most %.1f%% of %d bodies can fit the current "
+                "sop-only field map because %d are in a form with no field map; this is a "
+                "conditional bound, not a K1 result" % (cmax, ctotal, ctotal - cap)
                 if cmax is not None and cmax < 95.0 else
-                "not excluded by the census alone (ceiling %.1f%%)" % cmax
+                "not excluded by the current sop-only field map (ceiling %.1f%%) [I]" % cmax
                 if cmax is not None else "no census"),
+            "scope_note": (
+                "Conditional on the current sop-only field map. A fixed 13-byte mad pack body "
+                "(lanes/sopblend.md:24-27) could raise the ceiling if mad is put in scope as a "
+                "named constant (docs/PLAN.md:693)."),
         }
 
     if total == 0:
@@ -772,13 +828,17 @@ def evaluate(recs, expected=0, corpus_note="", census=None):
         "corpus_note": corpus_note,
         "expected_bodies": expected,
         "total_bodies": total,
+        "total_occurrences": total_occurrences,
+        "dedup": bool(dedup),
+        "duplicates_removed": total_occurrences - total,
         "forms": dict(forms),
         "envelope_fit": envelope_ok,
         "envelope_pct": pct_env,
         "assignment_fit": assignment_ok,
         "assignment_pct": pct_asg,
         "operand_enum_fit": enum_ok,
-        "operand_enum_pct": (100.0 * enum_ok / total) if total else None,
+        "operand_enum_pct": pct_enum,
+        "operand_enum_denominator": sop_total,
         "k1": k1,
         "k1_verdict": verdict,
         "census": census_res,
@@ -797,6 +857,8 @@ def evaluate(recs, expected=0, corpus_note="", census=None):
         "B2_high": hexsmall(b2hi),
         "B3_high": hexsmall(b3hi),
         "B7_high": hexsmall(b7hi),
+        "B8_high": hexsmall(b8hi),
+        "B8_mid": hexsmall(b8mid),
         "mad_tail": {"%s%s" % k: v for k, v in mad_tail.items()},
         "observed_constants": const,
         "global_blockers": global_blockers,
@@ -826,7 +888,9 @@ FIELD_MATRIX = [
     ("opcode", "whole", "0x94 = main_op sngl + ext0=1 + sngl_op 0b0100 (f16sop)", "solved",
      "pco_isa.py:923-938"),
     ("instruction byte 4 / body B3", "[2]", "form selector: 0 = sop (11 B), 1 = mad (14 B)", "solved",
-     "lanes/vendor6.md §1, 482 sop + 54 mad + 1 f16"),
+     "lanes/vendor6.md:26, 482 sop + 54 mad; the f16 sample `94 99 99 05 00 40 40` is a "
+     "counterexample: the lane's B3 (1-based instruction byte 4) = 0x05 has bit 2 = 1, while the "
+     "0-based ins[4] = 0x00 has bit 2 = 0, and its selector is unknown"),
     ("sop body B0", "[3:0]", "a operand code", "solved", "lanes/sopblend.md round 3"),
     ("sop body B0", "[7:4]", "b operand code", "solved", "lanes/sopblend.md round 3"),
     ("sop body B1", "[3:0]", "c operand code", "solved", "lanes/sopblend.md round 3"),
@@ -837,7 +901,7 @@ FIELD_MATRIX = [
      "lanes/sopblend.md rounds 1 and 3 disagree on the width"),
     ("sop body B2", "[4]", ".CLAMP", "solved", "lanes/sopblend.md rounds 1-3"),
     ("sop body B2", "[7:5]", "not assigned", "unknown", "lane sopblend round 3"),
-    ("sop body B3", "[1:0]", "jOp (0 add, 1 sub, 2 min, 3 max)", "solved",
+    ("sop body B3", "[1:0]", "jOp (3:0); the add/sub/min/max numeric order is [I] from lane labels", "solved",
      "lanes/sopblend.md rounds 1-3"),
     ("sop body B3", "[7:3]", "not assigned (bit 2 is the form selector)", "unknown",
      "lane sopblend round 3, f37c3be sop_fields rest"),
@@ -851,14 +915,14 @@ FIELD_MATRIX = [
      "lanes/sopblend.md round 3"),
     ("sop body B7", "[7:2]", "not assigned; round 1 read body[7]&15 as NEG", "unknown",
      "lanes/sopblend.md rounds 1 and 3 disagree on the width"),
-    ("sop body B8", "[5:4]=a,b and [1:0]=e,f", ".ABS flags", "solved",
-     "lanes/sopblend.md round 3, ABS_MASK 0x33"),
-    ("sop body B8", "[7:6],[3:2]", "not assigned / not observed", "unknown",
+    ("sop body B8", "[5:4]=a,b and [1:0]=e,f", ".ABS flags (mask 0x33 assumption)", "solved",
+     "lanes/sopblend.md round 3"),
+    ("sop body B8", "[7:6],[3:2]", "not assigned; assumed zero by the 0x33 mask, not an envelope failure", "unknown",
      "lane sopblend round 3"),
     ("sop body B9", "[7:0]", "output select / rfmt candidate, not assigned", "unknown",
      "lanes/sopblend.md round 3"),
     ("mad body", "all but selector", "13-byte mad/U8 form has no solved field assignment", "unknown",
-     "lanes/sopblend.md round 2, lanes/vendor6.md §1"),
+     "lanes/sopblend.md:24-27, lanes/vendor6.md:57-58"),
     ("f16 body", "all", "7-byte form (RG16F), selector not known", "unknown",
      "lanes/vendor6.md §1, one sample 94 99 99 05 00 40 40"),
 ]
@@ -870,33 +934,43 @@ def render_markdown(result, max_rows=200):
     add("# F16SOP host decode (D4) — evaluator output")
     add("")
     add("Generated by `tools/f16sop_decode.py` (Python 3 standard library only).")
-    add("No build, no test, no phone, no hardware claim.")
+    add("No project build/test was run; no phone and no hardware claim.")
+    add("The field matrix is inherited from the lane reports; the vendor bodies that support it")
+    add("are absent from this tree. This run re-derives only the values it prints.")
     add("")
     if result.get("corpus_note"):
         add("Corpus: %s" % result["corpus_note"])
         add("")
     add("## Corpus")
     add("")
-    add("- bodies parsed: **%d**" % result["total_bodies"])
+    add("- bodies parsed: **%d** occurrence(s), **%d** distinct%s" % (
+        result["total_occurrences"], result["total_bodies"],
+        " (dedup on)" if result.get("dedup") else " (dedup off)"))
+    if result.get("duplicates_removed"):
+        add("- duplicate occurrences removed: **%d**" % result["duplicates_removed"])
     if result.get("expected_bodies"):
-        add("- expected vendor corpus: **%d**" % result["expected_bodies"])
-    add("- forms: %s" % (", ".join("%s=%d" % (k, v) for k, v in sorted(result["forms"].items())) or "none"))
+        add("- expected vendor corpus: **%d distinct groups**" % result["expected_bodies"])
+    add("- forms: %s" % (", ".join("%s=%d" % (k, v) for k, v in
+                                   sorted(result["forms"].items(), key=lambda kv: str(kv[0]))) or "none"))
     add("- envelope fit: **%s** (%d/%d)" % (
         "n/a" if result["envelope_pct"] is None else "%.1f%%" % result["envelope_pct"],
         result["envelope_fit"], result["total_bodies"]))
     add("- assignment fit: **%s** (%d/%d)" % (
         "n/a" if result["assignment_pct"] is None else "%.1f%%" % result["assignment_pct"],
         result["assignment_fit"], result["total_bodies"]))
-    add("- operand-enum fit (sop form, known/unambiguous codes only): **%s** (%d/%d)" % (
+    add("- operand-enum fit, sop bodies only (known/unambiguous codes): **%s** (%d/%d)" % (
         "n/a" if result["operand_enum_pct"] is None else "%.1f%%" % result["operand_enum_pct"],
-        result["operand_enum_fit"], result["total_bodies"]))
+        result["operand_enum_fit"], result["operand_enum_denominator"]))
     add("- K1: **%s**" % result["k1"])
     if result.get("census"):
         c = result["census"]
-        add("- census: %s (total %d); maximum assignment fit **%.1f%%** (%d non-assignable)"
+        add("- census: %s (total %d); conditional ceiling on the current sop-only field map "
+            "**%s** (%d non-assignable) [I]"
             % (json.dumps(c["counts"], sort_keys=True), c["total"],
-               c["max_assignment_pct"], c["non_assignable"]))
-        add("- K1 upper bound from the census: **%s**" % c["k1_upper_bound"])
+               "n/a" if c["max_assignment_pct"] is None else "%.1f%%" % c["max_assignment_pct"],
+               c["non_assignable"]))
+        add("- census note: **%s**" % c["k1_upper_bound"])
+        add("- census scope: %s" % c["scope_note"])
     add("")
     add("## Field-assignment matrix")
     add("")
@@ -908,7 +982,8 @@ def render_markdown(result, max_rows=200):
     add("## Observed domains in this corpus")
     add("")
     for key in ("jop", "clamp", "neg", "oneminus", "abs", "code_usage", "unseen_codes",
-                "B4", "B9", "B2_mid", "B2_high", "B3_high", "B7_high"):
+                "B4", "B9", "B2_mid", "B2_high", "B3_high", "B7_high",
+                "B8_high", "B8_mid"):
         add("- `%s`: %s" % (key, json.dumps(result.get(key), sort_keys=True)))
     add("- alias-code bodies (code 2, 7 or 9): **%d / %d**" % (
         result["alias_bodies"], result["total_bodies"]))
@@ -968,11 +1043,13 @@ def render_markdown(result, max_rows=200):
             result["alias_bodies"], result["total_bodies"]))
     add("2. **mad/U8 form** — 13-byte body; only head `B0,B1`, other `B5,B6` and tail `B10,B11` "
         "nibbles are observed (lane round 2); no field assignment.")
-    add("3. **`body[9]`** — output-select / rfmt candidate; %d distinct value(s) here." % len(result["B9"]))
-    add("4. **`body[4]`** — %d distinct value(s) here; observed range 0xc0..0xdf." % len(result["B4"]))
-    add("5. **`B2[3:2]`, `B2[7:5]`, `B3[7:3]`, `B7[7:2]`** — not assigned; over this corpus: "
+    add("3. **`B9`** — output-select / rfmt candidate; %d distinct value(s) here." % len(result["B9"]))
+    add("4. **`B4`** — %d distinct value(s) here; observed range 0xc0..0xdf." % len(result["B4"]))
+    add("5. **`B2[3:2]`, `B2[7:5]`, `B3[7:3]`, `B7[7:2]`, `B8[7:6]`, `B8[3:2]`** — not assigned; "
+        "over this corpus: "
         + ", ".join("%s=%s" % (k, "constant" if result["observed_constants"].get(k) else "varies")
-                    for k in ("B2[3:2]", "B2[7:5]", "B3[7:3]", "B7[7:2]")) + ".")
+                    for k in ("B2[3:2]", "B2[7:5]", "B3[7:3]", "B7[7:2]",
+                              "B8[7:6]", "B8[3:2]")) + ".")
     add("6. **7-byte f16 form selector** — one sample, not decoded.")
     return "\n".join(L).rstrip() + "\n"
 
@@ -1027,6 +1104,14 @@ def selftest():
     assert d["solved"]["oneminus"] == 0b0001 and d["observed"]["B2[3:2]"] == 1
     assert d["solved"]["neg"] == 1 and (d["observed"]["B7[7:2]"] & 1) == 1
     assert d["solved"]["abs"] == 0x10
+    assert d["observed"]["B8[7:6]"] == 0 and d["observed"]["B8[3:2]"] == 0
+
+    # Unknown B8 bits are observations/blockers, not envelope failures.
+    weird = bytearray(sop)
+    weird[8] = 0x54
+    dw = decode_body(bytes(weird), "sop")
+    assert dw["fit_envelope"], dw["envelope_reasons"]
+    assert "B8[7:6]" in dw["unknown"] and dw["observed"]["B8[7:6]"] == 1
 
     mad = decode_body(_mad_fixture(), "mad")
     assert mad["fit_envelope"], mad["envelope_reasons"]
@@ -1043,6 +1128,12 @@ def selftest():
     rec = decode_bytes("fixture", grp)
     assert rec["input"] == "group" and rec["form"] == "sop"
     assert rec["fit_envelope"], rec["envelope_reasons"]
+
+    # A non-main group whose first instruction byte is 0x94 must not KeyError.
+    bitw = bytes([0x3C, 0x8A, 0xC0, 0x94]) + bytes(20)
+    rb = decode_bytes("bitwise-94", bitw)
+    assert rb["form"] is None and not rb["fit_envelope"]
+    assert "not-f16sop" in rb["assignment_blockers"]
 
     # Length/form disagreement must not pass.
     bad = decode_body(sop[:9], "sop")
@@ -1068,12 +1159,14 @@ def main(argv=None):
     src.add_argument("--dump", nargs="+", help="raw dump file(s), FILE[@OFFSET]")
     src.add_argument("--corpus", nargs="+", help="directory or file corpus")
     ap.add_argument("--auto-scan", action="store_true", help="search raw dumps for F16SOP chains")
+    ap.add_argument("--dedup", action="store_true",
+                    help="evaluate one occurrence per distinct group/body (the lane census is distinct groups)")
     ap.add_argument("--json", action="store_true", help="emit JSON instead of Markdown")
     ap.add_argument("--markdown", action="store_true", help="emit Markdown (default)")
     ap.add_argument("--max-rows", type=int, default=200)
     ap.add_argument("--expected", type=int, default=0, help="expected corpus size (e.g. 537)")
     ap.add_argument("--census", default="",
-                    help="form census as sop=482,mad=54,f16=1; computes the K1 upper bound")
+                    help="form census as sop=482,mad=54,f16=1; computes the conditional field-map ceiling")
     ap.add_argument("--note", default="", help="corpus provenance note for the report")
     args = ap.parse_args(argv)
 
@@ -1114,7 +1207,8 @@ def main(argv=None):
             k, _, v = part.partition("=")
             if k.strip() and v.strip():
                 census[k.strip()] = int(v.strip())
-    result = evaluate(recs, expected=args.expected, corpus_note=note, census=census)
+    result = evaluate(recs, expected=args.expected, corpus_note=note, census=census,
+                      dedup=args.dedup)
 
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
