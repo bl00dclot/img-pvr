@@ -65,6 +65,7 @@ import collections
 import json
 import os
 import sys
+import tempfile
 
 # ---------------------------------------------------------------------------------------------
 # Constants measured / cited in lanes/vendor6.md §1 and lanes/sopblend.md rounds 1-3.
@@ -888,9 +889,9 @@ FIELD_MATRIX = [
     ("opcode", "whole", "0x94 = main_op sngl + ext0=1 + sngl_op 0b0100 (f16sop)", "solved",
      "pco_isa.py:923-938"),
     ("instruction byte 4 / body B3", "[2]", "form selector: 0 = sop (11 B), 1 = mad (14 B)", "solved",
-     "lanes/vendor6.md:26, 482 sop + 54 mad; the f16 sample `94 99 99 05 00 40 40` is a "
-     "counterexample: the lane's B3 (1-based instruction byte 4) = 0x05 has bit 2 = 1, while the "
-     "0-based ins[4] = 0x00 has bit 2 = 0, and its selector is unknown"),
+     "lanes/vendor6.md:26, 482 sop + 54 mad; the f16 sample `94 99 99 05 00 40 40` has "
+     "ins[4] = B3 = 0x00 (bit 2 = 0), so the 0-based selector reads sop and the 7-byte length "
+     "identifies the f16 form; its selector is unknown"),
     ("sop body B0", "[3:0]", "a operand code", "solved", "lanes/sopblend.md round 3"),
     ("sop body B0", "[7:4]", "b operand code", "solved", "lanes/sopblend.md round 3"),
     ("sop body B1", "[3:0]", "c operand code", "solved", "lanes/sopblend.md round 3"),
@@ -1134,6 +1135,24 @@ def selftest():
     rb = decode_bytes("bitwise-94", bitw)
     assert rb["form"] is None and not rb["fit_envelope"]
     assert "not-f16sop" in rb["assignment_blockers"]
+
+    # The same guard through both file readers.
+    with tempfile.TemporaryDirectory() as td:
+        text_path = os.path.join(td, "corpus.txt")
+        with open(text_path, "w", encoding="utf-8") as f:
+            f.write("bitw group=%s\n" % bitw.hex())
+        text_recs = read_text_corpus(text_path)
+        assert len(text_recs) == 1
+        assert text_recs[0]["form"] is None and not text_recs[0]["fit_envelope"]
+        assert "not-f16sop" in text_recs[0]["assignment_blockers"]
+
+        jsonl_path = os.path.join(td, "corpus.jsonl")
+        with open(jsonl_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"tag": "bitw", "group": bitw.hex()}) + "\n")
+        jsonl_recs = read_jsonl_corpus(jsonl_path)
+        assert len(jsonl_recs) == 1
+        assert jsonl_recs[0]["form"] is None and not jsonl_recs[0]["fit_envelope"]
+        assert "not-f16sop" in jsonl_recs[0]["assignment_blockers"]
 
     # Length/form disagreement must not pass.
     bad = decode_body(sop[:9], "sop")
