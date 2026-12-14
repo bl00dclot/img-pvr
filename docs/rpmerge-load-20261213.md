@@ -117,3 +117,22 @@ The app lever that does not depend on it is fewer passes (the render-area and br
   validation core+sync clean, HWR start = end, T5CLK 680/680, and the probe's `R01b` merge arm 1 kick with
   byte-identical pixels. Two sessions for any claim.
 - Stop on the first pixel difference or HWR event; keep the kill bit off.
+
+## Update 2026-12-14: the probe ran on the driver-next build
+
+The probe (`wip/rpmerge-probe-20261213`, T5 disabled) ran against a build of this branch (`561e878`) on the A2 at
+680 MHz. Result: **`R01b_load_pair` and `R03_chain4` merged** (1 TA3D kick per frame in the merge arm; 2 and 4
+with `PVR_DEBUG=norpmerge`), `R02a` merged as expected, and the pixels of all 15 printed tests were identical
+between the arms; RPCLK 680000 -> 680000 both arms, HWR flat, 0 foreign GPU jobs. Validation is blocked (no
+validation layer on that host), so it is not part of this evidence.
+
+This settles the driver question for the **product line**: `wip/driver-next-20261213` carries the rpmerge that
+came through `int3`/`lane/rpass` (`4f038ed`, `50dd642`, `7053bd9`) and does **not** contain the early
+`load_op` guard at all (`pvr_rpm_pass_ok` is absent from that tree). So on the shipping driver a colour `LOAD`
+pair merges, pixel-identically in these five cases, and the concern above is specific to **`lane/rp2`**, the
+measurement epoch, where the guard exists.
+
+Still open: whether rp2's guard was added later as a fix for a real defect (then the product line is missing
+it and the G3 pixel identity is evidence for five cases, not proof of safety), or is first-draft
+conservatism (then rp2's numbers understate rpmerge). That needs rp2's own history and a pixel-identity gate
+on rp2; it does not block using rpmerge on the product line.
