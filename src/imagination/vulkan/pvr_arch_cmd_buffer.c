@@ -28,6 +28,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
 
@@ -9515,6 +9516,27 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
                                       true,
                                       &cam_size,
                                       &max_instances);
+
+   /* XCLIPSE: PVR_MAXINST=<n> overrides the CAM ladder's instance count, for the TA
+    * experiment in reports/PowerVR fork optimization gaps.md step 8: does the
+    * ladder bind? The field's usable values are the ladder's own (2, 4, 8, 12,
+    * 16); the override is clamped to them and logged once so a trace can be
+    * attributed. Unset means the ladder's value, unchanged. */
+   {
+      static uint32_t logged = UINT32_MAX;
+      const char *forced = getenv("PVR_MAXINST");
+      if (forced && forced[0]) {
+         const uint32_t want = (uint32_t)strtoul(forced, NULL, 0);
+         const uint32_t clamped = MIN2(MAX2(want, 2U), 16U);
+         if (logged != clamped) {
+            mesa_logi("maxinst: vtxouts %u cam_size %u ladder %u forced %u%s",
+                      vs_data->vs.vtxouts, cam_size, max_instances, clamped,
+                      want == clamped ? "" : " (clamped)");
+            logged = clamped;
+         }
+         max_instances = clamped;
+      }
+   }
 
    pvr_csb_set_relocation_mark(csb);
 
