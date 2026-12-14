@@ -3236,6 +3236,13 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
       const bool rpm_open = PVR_IS_DEBUG_SET(RPMERGE) &&
                             pvr_rpm_pass_ok(cmd_buffer) &&
                             pvr_rpm_sub_cmd_ok(sub_cmd);
+      /* One line per render pass when rpmerge is enabled: the guard's inputs
+       * and the decision, so a merged or split kick can be attributed. */
+      if (PVR_IS_DEBUG_SET(RPMERGE) && info->pass)
+         mesa_logi("rpmerge: pass %p load_op %p open %d",
+                   (void *)info->pass,
+                   (void *)pvr_arch_get_hw_subpass(info->pass, 0)->load_op,
+                   rpm_open);
 
       result = pvr_cmd_buffer_upload_tables(device,
                                             cmd_buffer,
