@@ -136,3 +136,24 @@ Still open: whether rp2's guard was added later as a fix for a real defect (then
 it and the G3 pixel identity is evidence for five cases, not proof of safety), or is first-draft
 conservatism (then rp2's numbers understate rpmerge). That needs rp2's own history and a pixel-identity gate
 on rp2; it does not block using rpmerge on the product line.
+
+## Update 2026-12-14 (second): the contradiction the G3 run leaves
+
+G3 merged the LOAD pairs on the driver-next build, but the guard **is** in that tree too (`pvr_rpm_pass_ok`,
+`pvr_arch_cmd_buffer.c:2968`, from `4f038ed`, the same-day twin of rp2's `46ac2c1`). Static reading says
+`pvr_is_load_op_needed` is true for a colour `LOAD` (`pvr_arch_pass.c:426-449`), so the guard should have
+refused the merge. One of the following is therefore true, and the device log decides which:
+
+- the probe's `RPMJOBS` attribution counts kicks per window wrongly (the merge may not have happened);
+- `hw_subpass->load_op` is NULL on that pass for a reason not visible by reading (`pvr_hw_render_load_ops_setup`
+  may not run where assumed);
+- the guard is bypassed on the merge path (the chain opens on the first pass, and `pvr_rpm_end` splices on
+  `prev->gfx.rpm.open` without re-checking `pass_ok` for the second pass).
+
+Instrumentation added: with `PVR_DEBUG=rpmerge`, every render pass logs one line
+`rpmerge: pass <ptr> load_op <ptr> open <0|1>` (the commit after this one). The next run of `R01b` resolves it:
+`load_op` non-NULL with `open 1` means the guard is bypassed; `open 0` with a ledger of 1 means the kick counter
+is wrong; `load_op` NULL means the load-op setup did not run.
+
+The pixel identity from G3 stands whatever the answer (15/15), but a merge that happens behind the guard's back
+would be a driver bug to fix, not a lever to use.
