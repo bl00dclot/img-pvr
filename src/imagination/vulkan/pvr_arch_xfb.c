@@ -287,8 +287,8 @@ static VkResult pvr_xfb_end(struct pvr_cmd_buffer *cmd_buffer)
    struct pdsc_ld64_src0 counter_buffers = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
-      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
+      .ccslc = PDSC_CCSLC_LD_NORMAL,
+      .ccmcu = PDSC_CCMCU_LD_NORMAL,
 
       .dest = counter_buffer_ld_dest,
 
@@ -336,8 +336,8 @@ static VkResult pvr_xfb_end(struct pvr_cmd_buffer *cmd_buffer)
    const struct pdsc_ld64_src0 query_result_ld_src0 = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
-      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
+      .ccslc = PDSC_CCSLC_LD_NORMAL,
+      .ccmcu = PDSC_CCMCU_LD_NORMAL,
       .dest = pdsc_load_ref(*end_program,
                             PVR_XFB_END_REF_ID_QUERY_RESULT_LD_DEST),
       .cmode = PDSC_CMODE_LD_CACHED,
@@ -630,8 +630,8 @@ static VkResult pvr_setup_xfb_event_program(struct pvr_cmd_buffer *cmd_buffer)
       ptemp_buffers[g] = (struct pdsc_ld64_src0){
          .slcmode = PDSC_SLC_MODE_LD_CACHED,
          .ccpri = 0,
-         .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
-         .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
+         .ccslc = PDSC_CCSLC_LD_NORMAL,
+         .ccmcu = PDSC_CCMCU_LD_NORMAL,
          .dest = ptemp_ld_dest[g],
          .cmode = PDSC_CMODE_LD_CACHED,
          .count8 = PVR_XFB_PTEMP_ENTRIES_PER_VARYING,
@@ -645,8 +645,8 @@ static VkResult pvr_setup_xfb_event_program(struct pvr_cmd_buffer *cmd_buffer)
    struct pdsc_ld64_src0 counter_buffers = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
-      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
+      .ccslc = PDSC_CCSLC_LD_NORMAL,
+      .ccmcu = PDSC_CCMCU_LD_NORMAL,
 
       .dest = counter_buffer_ld_dest,
 
@@ -1088,8 +1088,8 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
    const struct pdsc_ld64_src0 result_ld_src0 = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
-      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
+      .ccslc = PDSC_CCSLC_LD_NORMAL,
+      .ccmcu = PDSC_CCMCU_LD_NORMAL,
       .dest = pdsc_load_ref(*query_program,
                             PVR_XFB_QUERY_END_REF_ID_QUERY_COUNT_LD_DEST),
       .cmode = PDSC_CMODE_LD_CACHED,
