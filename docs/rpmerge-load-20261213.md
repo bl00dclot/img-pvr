@@ -157,3 +157,16 @@ is wrong; `load_op` NULL means the load-op setup did not run.
 
 The pixel identity from G3 stands whatever the answer (15/15), but a merge that happens behind the guard's back
 would be a driver bug to fix, not a lever to use.
+
+## Result 2026-12-16: load_op is NULL, the guard does not block
+
+R01b with PVR_DEBUG=rpmerge on 0a7ee65 at 680 MHz: **997 `rpmerge:` lines, every one
+`load_op 0x0`** (the guard's pointer is NULL for every rendered pass). `open` is 1 for the merging
+passes and 0 for others; RPMJOBS reports `per_frame=1.000` for R01b (two passes merged into one
+kick). So `pvr_subpass_load_op_setup` is not producing a load-op program for these colour-`LOAD`
+passes on this tree; the early guard never sees one, and the LOAD pairs merge as in the earlier G3
+run. HWR 0 -> 0.
+
+Consequence: rpmerge is usable for the app's LOAD passes on the driver-next line. The pixel identity
+was shown on R01b; the full probe verdict still waits on the remaining gates (validation layer
+missing on decryptor). Next: include rpmerge in the v800 replay A/B.
