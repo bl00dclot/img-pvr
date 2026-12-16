@@ -71,6 +71,8 @@ public:
 
   virtual ~BacktraceMap();
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
   class iterator : public std::iterator<std::bidirectional_iterator_tag, backtrace_map_t*> {
    public:
     iterator(BacktraceMap* map, size_t index) : map_(map), index_(index) {}
@@ -110,6 +112,7 @@ public:
     BacktraceMap* map_ = nullptr;
     size_t index_ = 0;
   };
+#pragma clang diagnostic pop
 
   iterator begin() { return iterator(this, 0); }
   iterator end() { return iterator(this, maps_.size()); }

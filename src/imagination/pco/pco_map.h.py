@@ -276,7 +276,7 @@ bool pco_igrp_dest_variant_fits(pco_igrp *igrp, enum pco_dst_variant *out)
 static inline
 enum pco_dst_variant pco_igrp_dest_variant(pco_igrp *igrp)
 {
-   enum pco_dst_variant variant;
+   enum pco_dst_variant variant = 0;
    if (pco_igrp_dest_variant_fits(igrp, &variant))
       return variant;
 

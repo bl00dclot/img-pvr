@@ -287,8 +287,8 @@ static VkResult pvr_xfb_end(struct pvr_cmd_buffer *cmd_buffer)
    struct pdsc_ld64_src0 counter_buffers = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
 
       .dest = counter_buffer_ld_dest,
 
@@ -304,8 +304,8 @@ static VkResult pvr_xfb_end(struct pvr_cmd_buffer *cmd_buffer)
       .slcmode = PDSC_SLC_MODE_ST_WRITE_THROUGH,
 
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
 
       .count4 = end_input.counter_buffer_count,
 
@@ -336,8 +336,8 @@ static VkResult pvr_xfb_end(struct pvr_cmd_buffer *cmd_buffer)
    const struct pdsc_ld64_src0 query_result_ld_src0 = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .dest = pdsc_load_ref(*end_program,
                             PVR_XFB_END_REF_ID_QUERY_RESULT_LD_DEST),
       .cmode = PDSC_CMODE_LD_CACHED,
@@ -349,8 +349,8 @@ static VkResult pvr_xfb_end(struct pvr_cmd_buffer *cmd_buffer)
       .cmode = PDSC_CMODE_ST_WRITE_THROUGH,
       .slcmode = PDSC_SLC_MODE_ST_WRITE_THROUGH,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .count4 = 2, /* 2 × 4-byte words: query result counters */
       .src = pdsc_load_ref(*end_program,
                            PVR_XFB_END_REF_ID_QUERY_RESULT_ST_SRC0),
@@ -630,8 +630,8 @@ static VkResult pvr_setup_xfb_event_program(struct pvr_cmd_buffer *cmd_buffer)
       ptemp_buffers[g] = (struct pdsc_ld64_src0){
          .slcmode = PDSC_SLC_MODE_LD_CACHED,
          .ccpri = 0,
-         .ccslc = PDSC_CCSLC_LD_NORMAL,
-         .ccmcu = PDSC_CCMCU_LD_NORMAL,
+         .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+         .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
          .dest = ptemp_ld_dest[g],
          .cmode = PDSC_CMODE_LD_CACHED,
          .count8 = PVR_XFB_PTEMP_ENTRIES_PER_VARYING,
@@ -645,8 +645,8 @@ static VkResult pvr_setup_xfb_event_program(struct pvr_cmd_buffer *cmd_buffer)
    struct pdsc_ld64_src0 counter_buffers = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
 
       .dest = counter_buffer_ld_dest,
 
@@ -660,8 +660,8 @@ static VkResult pvr_setup_xfb_event_program(struct pvr_cmd_buffer *cmd_buffer)
       .slcmode = PDSC_SLC_MODE_ST_WRITE_THROUGH,
 
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .count4 = MAX2(cmd_buffer->state.xfb_state.counter_buffer_count, 1),
 
       .src = pdsc_load_ref(*p, PVR_XFB_INIT_REF_ID_COUNTER_BUFFER_ST_SRC0),
@@ -1011,8 +1011,8 @@ pvr_xfb_query_begin_program_generate(struct pvr_cmd_buffer *cmd_buffer,
       .cmode = PDSC_CMODE_ST_WRITE_THROUGH,
       .slcmode = PDSC_SLC_MODE_ST_WRITE_THROUGH,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .count4 = 1, /* 1 × 4-byte word: availability flag */
       .src = pdsc_load_ref(*query_program,
                            PVR_XFB_QUERY_BEGIN_REF_ID_AVAILABILITY_ST_SRC0),
@@ -1022,8 +1022,8 @@ pvr_xfb_query_begin_program_generate(struct pvr_cmd_buffer *cmd_buffer,
       .cmode = PDSC_CMODE_ST_WRITE_THROUGH,
       .slcmode = PDSC_SLC_MODE_ST_WRITE_THROUGH,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .count4 = 2, /* 2 × 4-byte words: query result counters */
       .src = pdsc_load_ref(*query_program,
                            PVR_XFB_QUERY_BEGIN_REF_ID_RESULT_ST_SRC0),
@@ -1088,8 +1088,8 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
    const struct pdsc_ld64_src0 result_ld_src0 = {
       .slcmode = PDSC_SLC_MODE_LD_CACHED,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .dest = pdsc_load_ref(*query_program,
                             PVR_XFB_QUERY_END_REF_ID_QUERY_COUNT_LD_DEST),
       .cmode = PDSC_CMODE_LD_CACHED,
@@ -1100,8 +1100,8 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
       .cmode = PDSC_CMODE_ST_WRITE_THROUGH,
       .slcmode = PDSC_SLC_MODE_ST_WRITE_THROUGH,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .count4 = 2, /* 2 × 4-byte words: query result counters */
       .src = pdsc_load_ref(*query_program,
                            PVR_XFB_QUERY_END_REF_ID_RESULT_WRITTEN_ST_SRC0),
@@ -1111,8 +1111,8 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
       .cmode = PDSC_CMODE_ST_WRITE_THROUGH,
       .slcmode = PDSC_SLC_MODE_ST_WRITE_THROUGH,
       .ccpri = 0,
-      .ccslc = PDSC_CCSLC_LD_NORMAL,
-      .ccmcu = PDSC_CCMCU_LD_NORMAL,
+      .ccslc = PDSC_CCSLC_ST_LAZY_WRITE_BACK,
+      .ccmcu = PDSC_CCMCU_ST_LAZY_WRITE_BACK,
       .count4 = 1, /* 1 × 4-byte word: availability flag */
       .src = pdsc_load_ref(*query_program,
                            PVR_XFB_QUERY_END_REF_ID_AVAILABILITY_ST_SRC0),
